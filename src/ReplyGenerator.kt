@@ -8,498 +8,400 @@ import kotlin.random.Random
 
 object ReplyGenerator {
 
-  // [S1] FIRST_MSG — sirf EK BAAR per sender (intro_done flag). Kabhi repeat nahi.
-  private const val FIRST_MSG =
-    "ji"
+    // Pehla reply sirf "ji" se shuru hota hai.
+    private const val FIRST_OPEN = "ji, "
 
-  // [S2] basicQuestions — templates ka hissa (5% cases)
-  private val basicQuestions: List<String> = listOf(
-    "aap kyu aye iss app per?",
-    "kaha se ho aap?",
-    "kya kaam karte ho aap?",
-    "aap kis tarah ki ladki pasand karte ho?"
-  )
+    private const val SP = "autoreply_gen"
 
-  // [S3] banks
-  private val ackBank: List<String> = listOf(
-    "acha ji ", "sach me? ", "nice yrr ", "kya baat hai ",
-    "haha ", "hmm acha ", "sahee hai yrr ", "theek hai ji ",
-    "wow ", "accha "
-  )
-  private val continueBank: List<String> = listOf(
-    "acha to phir kya socha aap ne ",
-    "kya hua ji, batao na ",
-    "sach batao na mujhe ",
-    "arre bolo na kuch ",
-    "haha tum bhi na ",
-    "samajh gayi ji, aage bolo "
-  )
-  private val selfShareBank: List<String> = listOf(
-    "main delhi se hu ji ",
-    "main fashion design padhati hoon ",
-    "mujhe masti wali baatein achi lagti hain ",
-    "chai aur music mere favourite hain ",
-    "main thodi si naughty hoon ",
-    "ghoomna bahut pasand hai mujhe "
-  )
-  private val greetBank: List<String> = listOf(
-    "hii ", "hello ji ", "heyy ", "namaste ji ", "hii yrr "
-  )
-  private val dunnoBank: List<String> = listOf(
-    "sach batau? ye mujhse bhi mushkil hai ",
-    "haha ye to mujhe bhi nahi pata ",
-    "soch ke batau? "
-  )
-  private val thinkBank: List<String> = listOf(
-    "hmm soch rahi hu ",
-    "rukko, sochne do ",
-    "hmm acha ",
-    "dete hu jawab "
-  )
-  private val cityAcks: Map<String, String> = mapOf(
-    "agra" to "agra? taj wali city nice",
-    "delhi" to "delhi? to hum padosi huye ",
-    "mumbai" to "mumbai se ho? wah ji ",
-    "jaipur" to "jaipur? pink city, nice yrr ",
-    "punjab" to "punjab se? wah ji wah ",
-    "lucknow" to "lucknow? nawabo wali city ",
-    "up" to "up se ho? nice ",
-    "bihar" to "bihar se? acha ji ",
-    "haryana" to "haryana? nice yrr ",
-    "mp" to "mp se ho? acha ji ",
-    "gujarat" to "gujarat se? nice ",
-    "kolkata" to "kolkata? mishti doi wali city "
-  )
+    // sender -> bucket -> recently used replies (repeat rokne ke liye)
+    private val recent = HashMap<String, MutableList<String>>()
+    private val recentAll = HashMap<String, MutableList<String>>()
 
-  // [S4] BigHistory — history + FIRST_MSG ek-baari flag (intro_done)
-  private object BigHistory {
-    private const val PREFS = "big_history"
-    private const val CAP = 500
+    fun generate(
+        context: Context,
+        sender: String,
+        screenLines: List<String>,
+        newMessage: String
+    ): String? {
+        if (newMessage.isBlank()) return null
+        val app = context.applicationContext
 
-    fun add(context: Context, sender: String, who: String, text: String) {
-      try {
-        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val key = sender.lowercase()
-        val cur = sp.getString(key, "") ?: ""
-        val entry = who + "|" + System.currentTimeMillis() + "|" + text.replace("\n", " ")
-        val all = if (cur.isEmpty()) entry else cur + "\n" + entry
-        val lines = all.split("\n")
-        val keep = if (lines.size > CAP) lines.subList(lines.size - CAP, lines.size) else lines
-        sp.edit().putString(key, keep.joinToString("\n")).apply()
-      } catch (e: Exception) { }
-    }
-
-    fun get(context: Context, sender: String): List<Pair<String, String>> {
-      try {
-        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val cur = sp.getString(sender.lowercase(), "") ?: ""
-        if (cur.isEmpty()) return emptyList()
-        return cur.split("\n").mapNotNull { line ->
-          val parts = line.split("|", limit = 3)
-          if (parts.size == 3) Pair(parts[0], parts[2]) else null
+        // Pehla interaction - "ji" se shuru, one time only
+        if (!firstDone(app, sender)) {
+            markFirst(app, sender)
+            val answer = localReply(sender, newMessage)
+            return if (answer.isNotBlank()) FIRST_OPEN + answer else "ji bolo, kya baat karni hai"
         }
-      } catch (e: Exception) { return emptyList() }
-    }
 
-    fun myMessages(context: Context, sender: String): List<String> =
-      get(context, sender).filter { it.first == "me" }.map { it.second }
-
-    // FIRST_MSG kabhi repeat na ho — ye flag hamesha yaad rehta hai
-    fun introDone(context: Context, sender: String): Boolean {
-      try {
-        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        return sp.getBoolean("intro_" + sender.lowercase(), false)
-      } catch (e: Exception) { return false }
-    }
-
-    fun markIntro(context: Context, sender: String) {
-      try {
-        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        sp.edit().putBoolean("intro_" + sender.lowercase(), true).apply()
-      } catch (e: Exception) { }
-    }
-  }
-
-  // [S5] ManualMemory — saved data (95% replies yahan se)
-  private object ManualMemory {
-    private const val PREFS = "manual_memory"
-    private const val CAP = 3000
-
-    fun norm(s: String): String =
-      s.lowercase().trim().replace(Regex("\\s+"), " ")
-
-    private fun key(sender: String): String = "p_" + sender.lowercase()
-
-    fun load(context: Context, sender: String): List<Pair<String, String>> {
-      try {
-        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val raw = sp.getString(key(sender), "") ?: ""
-        if (raw.isEmpty()) return emptyList()
-        return raw.split("\n").mapNotNull { line ->
-          val i = line.indexOf("==>")
-          if (i > 0) {
-            Pair(line.substring(0, i).trim(), line.substring(i + 3).trim())
-          } else null
+        val apiKey = Prefs.apiKey(context)
+        if (apiKey.isNotBlank()) {
+            try {
+                val ai = sanitize(askOpenAI(context, apiKey, sender, screenLines, newMessage))
+                val words = ai.split(Regex("\\s+")).count { it.isNotBlank() }
+                val last = lastReply(sender)
+                if (ai.isNotBlank() && words in 1..22 && !ai.equals(last, ignoreCase = true)) {
+                    remember(sender, ai)
+                    return ai
+                }
+            } catch (e: Exception) {
+                // fail ho to templates
+            }
         }
-      } catch (e: Exception) { return emptyList() }
+        return localReply(sender, newMessage)
     }
 
-    fun addPair(context: Context, sender: String, q: String, a: String) {
-      try {
-        if (q.length < 2 || a.length < 2) return
-        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val cur = sp.getString(key(sender), "") ?: ""
-        val line = q.replace("\n", " ") + "==>" + a.replace("\n", " ")
-        val all = if (cur.isEmpty()) line else cur + "\n" + line
-        val lines = all.split("\n")
-        val keep = if (lines.size > CAP) lines.subList(lines.size - CAP, lines.size) else lines
-        sp.edit().putString(key(sender), keep.joinToString("\n")).apply()
-      } catch (e: Exception) { }
+    // ---------- first reply flag ----------
+
+    private fun firstDone(ctx: Context, sender: String): Boolean =
+        ctx.getSharedPreferences(SP, Context.MODE_PRIVATE)
+            .getBoolean("first_" + sender.hashCode(), false)
+
+    private fun markFirst(ctx: Context, sender: String) {
+        ctx.getSharedPreferences(SP, Context.MODE_PRIVATE)
+            .edit().putBoolean("first_" + sender.hashCode(), true).apply()
     }
 
-    // 3-level match — 50% word overlap tak memory pakdi jayegi
-    // (zyada saved matches = 95% memory se hi reply)
-    fun findReply(context: Context, sender: String, incoming: String): String? {
-      val pairs = load(context, sender)
-      if (pairs.isEmpty()) return null
-      val inc = norm(incoming)
-      for (p in pairs) {
-        if (norm(p.first) == inc) return p.second
-      }
-      for (p in pairs) {
-        val q = norm(p.first)
-        if (q.length >= 5 && (inc.contains(q) || q.contains(inc))) return p.second
-      }
-      val iw = inc.split(" ").filter { it.length > 2 }.toSet()
-      if (iw.size >= 2) {
-        var best: Pair<String, String>? = null
-        var bestScore = 0
-        for (p in pairs) {
-          val qw = norm(p.first).split(" ").filter { it.length > 2 }.toSet()
-          if (qw.isEmpty()) continue
-          val inter = iw.intersect(qw).size
-          val score = inter * 100 / maxOf(iw.size, qw.size)
-          if (score >= 50 && score > bestScore) {
-            best = p
-            bestScore = score
-          }
-        }
-        if (best != null) return best.second
-      }
-      return null
-    }
-  }
+    // ---------- repeat control ----------
 
-  // [S6] generate() — ORDER: pehli baar -> FIRST_MSG (sirf ek baar) ->
-  //    1) SAVED DATA (95%) 2) API (agar key ho) 3) TEMPLATE (5%)
-  fun generate(
-    context: Context,
-    sender: String,
-    screenLines: List<String>,
-    newMessage: String
-  ): String? {
-    if (newMessage.isBlank()) return null
+    private fun lastReply(sender: String): String? =
+        recentAll[sender]?.lastOrNull()
 
-    BigHistory.add(context, sender, "them", newMessage)
-
-    if (!BigHistory.introDone(context, sender)) {
-      BigHistory.markIntro(context, sender)
-      BigHistory.add(context, sender, "me", FIRST_MSG)
-      return FIRST_MSG
+    private fun remember(sender: String, reply: String) {
+        val all = recentAll.getOrPut(sender) { mutableListOf() }
+        all.add(reply)
+        while (all.size > 6) all.removeAt(0)
     }
 
-    // 95% — saved data se
-    try {
-      val learned = ManualMemory.findReply(context, sender, newMessage)
-      if (learned != null) {
-        BigHistory.add(context, sender, "me", learned)
-        return learned
-      }
-    } catch (e: Exception) { }
+    private fun pick(sender: String, bucket: String, list: List<String>): String {
+        val key = sender + "|" + bucket
+        val used = recent.getOrPut(key) { mutableListOf() }
+        val global = recentAll.getOrPut(sender) { mutableListOf() }
 
-    // API (backup, sirf key hone par)
-    val apiKey = Prefs.apiKey(context)
-    var final: String = ""
-    if (apiKey.isNotBlank()) {
-      final = try {
-        askOpenAI(context, apiKey, sender, screenLines, newMessage) ?: ""
-      } catch (e: Exception) { "" }
+        val fresh = list.filter { it !in used && it !in global }
+        val pool = if (fresh.isNotEmpty()) fresh else list.filter { it !in used }
+        val chosen = (if (pool.isNotEmpty()) pool else list).random()
+
+        used.add(chosen)
+        while (used.size > (list.size / 2).coerceAtLeast(1)) used.removeAt(0)
+        remember(sender, chosen)
+        return chosen
     }
 
-    // 5% — templates
-    if (final.isBlank()) {
-      final = try {
-        localReply(context, sender, newMessage) ?: ""
-      } catch (e: Exception) { "" }
-    }
+    // ---------- AI ----------
 
-    if (final.isBlank()) {
-      final = pick(thinkBank + ackBank)
-    }
-
-    BigHistory.add(context, sender, "me", final)
-    return final
-  }
-
-  // [S8] recordChat — OFF/ON dono mein sirf tumhare manual jawab save
-  // [FIX-1] FIRST_MSG (aur us jaise bot intro) kabhi memory mein nahi jayega —
-  //     warna reinstall ke baad bot apna hi intro seekh ke wapas bhejta hai
-  fun recordChat(
-    context: Context,
-    sender: String,
-    msgs: List<Pair<String, Boolean>>
-  ) {
-    try {
-      if (msgs.size < 2 || sender.isBlank()) return
-      val botSends = BigHistory.myMessages(context, sender)
-      for (i in 0 until msgs.size - 1) {
-        val q = msgs[i]
-        val a = msgs[i + 1]
-        if (!q.second && a.second) {
-          if (a.first.trim().equals(FIRST_MSG, ignoreCase = true)) continue
-          val isBotSend = botSends.any {
-            it.trim().equals(a.first.trim(), ignoreCase = true)
-          }
-          if (!isBotSend) {
-            ManualMemory.addPair(context, sender, q.first, a.first)
-          }
-        }
-      }
-    } catch (e: Exception) { }
-  }
-
-  // === PART 2 ISKE NICHE AAYEGA ===
-    // [S9] askOpenAI — API backup
-  private fun askOpenAI(
-    context: Context,
-    apiKey: String,
-    sender: String,
-    screenLines: List<String>,
-    newMessage: String
-  ): String {
-    val persona = Prefs.persona(context).ifBlank {
-      "Khushi, 27 saal, Delhi, fashion design teacher. fun-loving, thodi masti, natural Hinglish"
-    }
-    val fullHistory = BigHistory.get(context, sender).takeLast(30)
-    val histText = fullHistory.joinToString("\n") {
-      if (it.first == "me") "You: " + it.second else "Them: " + it.second
-    }
-    val systemPrompt =
-      "You are " + persona + ". Chat as her.\n\n" +
-      "STYLE: 2-15 words per reply, short Hinglish, sirf 1 message.\n" +
-      "JAWAB PEHLE: unke message ka jawab do, sawaal wapas mat poochho.\n" +
-      "Khud ka sawaal sirf tab jab conversation ruk jaye - sirf ye 4: " +
-      basicQuestions.joinToString(" / ") + "\n" +
-      "IDENTITY: 'bot ho?' pooche to 'haan '. Iske ilawa kabhi AI mention mat karo.\n" +
-      "SAFETY: number/whatsapp/insta/photos/paise/milna - nahi. " +
-      "Explicit ho to 'aise baat nahi karte yrr '.\n\n" +
-      "Chat history:\n" + histText
-    val userPrompt =
-      "New message: " + newMessage +
-      "\n\nReply 2-15 words. Jawab pehle."
-    val conn =
-      URL("https://api.openai.com/v1/chat/completions")
-        .openConnection() as HttpURLConnection
-    conn.requestMethod = "POST"
-    conn.connectTimeout = 20000
-    conn.readTimeout = 20000
-    conn.doOutput = true
-    conn.setRequestProperty("Content-Type", "application/json")
-    conn.setRequestProperty("Authorization", "Bearer " + apiKey)
-    val body = JSONObject().apply {
-      put("model", "gpt-4o-mini")
-      put("temperature", 0.9)
-      put("max_tokens", 60)
-      put(
-        "messages",
-        org.json.JSONArray().apply {
-          put(JSONObject().put("role", "system").put("content", systemPrompt))
-          put(JSONObject().put("role", "user").put("content", userPrompt))
-        }
-      )
-    }
-    conn.outputStream.use { it.write(body.toString().toByteArray()) }
-    if (conn.responseCode != 200) throw RuntimeException("HTTP " + conn.responseCode)
-    val resp = JSONObject(conn.inputStream.bufferedReader().readText())
-    val content = resp.getJSONArray("choices")
-      .getJSONObject(0)
-      .getJSONObject("message")
-      .getString("content")
-    val cleaned = content.trim().trim('"').trim()
-    return if (cleaned.isBlank()) throw RuntimeException("empty") else cleaned
-  }
-
-  fun pick(list: List<String>): String {
-    return list[Random.nextInt(list.size)]
-  }
-
-  // [S10] localReply() — TEMPLATE (sirf 5% cases, jab saved data mein match na ho)
-  // [FIX-2] FACTUAL sawaal (city/age/job/name/kaisi ho) ka jawab HAMESHA seedha,
-  //     sawaal wapas nahi. Sawaal sirf tab jab conversation ruk jaye.
-  private fun localReply(
-    context: Context,
-    sender: String,
-    message: String
-  ): String {
-    val lower = message.lowercase().trim()
-    val myMsgs = BigHistory.myMessages(context, sender)
-
-    fun askedRecently(): Boolean {
-      return myMsgs.takeLast(12).any { m ->
-        basicQuestions.any { q -> m.contains(q.take(15)) }
-      }
-    }
-    // [FIX-2a] 12-message wala force-question rule HATA DIYA — wo factual
-    //     jawab ko hijack karta tha. Ab sirf 5% + conversation stall pe.
-    fun shouldAskBasic(): Boolean {
-      if (askedRecently()) return false
-      return Random.nextInt(100) < 5
-    }
-    fun freshBasic(): String {
-      val fresh = basicQuestions.filter { q ->
-        myMsgs.none { m -> m.contains(q.take(15)) }
-      }
-      return pick(if (fresh.isEmpty()) basicQuestions else fresh)
-    }
-    fun replyOrAsk(bank: List<String>): String {
-      return if (shouldAskBasic()) freshBasic() else pick(bank)
-    }
-
-    // L1 SAFETY
-    if (listOf(
-        "bot ho", "robot ho", "ai ho", "real ho", "khushi ho",
-        "insaan ho", "ladki ho", "real ladki", "sach me ho"
-      ).any { it in lower }) {
-      return pick(listOf("na ", "nhi to yrr ", "pagle ho kya "))
-    }
-    if (listOf(
-        "sex", "nude", "naked", "boob", "gand", "chut", "fuck",
-        "blow", "condom", "khada", "hila", "andar dal",
-        "pura andar", "raat sath", "hotel me"
-      ).any { it in lower }) {
-      return pick(
-        listOf("aise baat nahi karte yrr ", "nahi nahi, decent raho ", "ye topic chhodo ")
-      )
-    }
-    if (listOf("pic", "photo", "selfi", "selfie").any { it in lower }) {
-      return replyOrAsk(listOf("abhi nahi yrr ", "haha pehle baat karo na "))
-    }
-    if (listOf(
-        "number", "numbr", "no do", "whatsapp", "wp do", "insta",
-        "instagram", "facebook", "fb do", "snap", "call karo", "call kr",
-        "call", "phone", "vc", "video call"
-      ).any { it in lower }) {
-      return pick(
-        listOf("nahi yrr, yahin baat karte hain ", "itni jaldi nahi yahin acha hai")
-      )
-    }
-    if (listOf("paise", "money", "hotel", "booking", "milna", "milte", "address")
-      .any { it in lower }) {
-      return pick(
-        listOf(
-          "mujhe ye sab nahi chahiye bas baat achi lagti hai",
-          "ye sab baad me, pehle baat karte hain "
-        )
-      )
-    }
-
-    // L2 — HUMSE SAWAAL -> FACT jawab (SEEDHA, kabhi sawaal wapas nahi)
-    if (listOf(
-        "you are from", "where are you from", "where r u from",
-        "from where", "which city", "where do you live", "your city",
-        "kahan se", "kaha se", "kidhar se", "kaha ki ho",
-        "kaha rehti", "kidhar rehti"
-      ).any { it in lower }) {
-      return pick(listOf("main delhi se hu ji ", "delhi se hu "))
-    }
-    if ((lower.contains("age") || lower.contains("umar") || lower.contains("saal")) &&
-      listOf(
-        "aapke", "aapki", "aap ki", "apki", "apke", "teri",
-        "tumhari", "tumhara", "tumari", "tumri", "your", "kitne", "kitni"
-      ).any { it in lower }) {
-      return pick(listOf("27 ki hu ji ", "27 saal ki hu "))
-    }
-    if (listOf(
-        "what do you do", "your job", "what's your job", "what work",
-        "what are you doing", "what are you up to",
-        "kya kar rahi", "kya kr rhi", "kya karte", "kya krte",
-        "kya karta", "kya kar rahe", "kya ho raha",
-        "kya krti", "kaam kya", "job", "teacher", "work"
-      ).any { it in lower }) {
-      return pick(
-        listOf("fashion design teacher hu ", "fashion design padhati hu ji ")
-      )
-    }
-    if (listOf(
-        "your name", "what's your name", "what is your name", "who are you",
-        "naam kya", "kaun ho", "pehchana", "your good name"
-      ).any { it in lower }) {
-      return pick(listOf("khushi naam hai mera ", "main khushi "))
-    }
-    if (listOf("how are you", "how r u", "kaise ho", "kese ho", "kya haal", "haal chal", "kaisi ho")
-      .any { it in lower }) {
-      return pick(listOf("main mast hu ji ", "badhiya hu "))
-    }
-    if (listOf("kya dhoondh", "kya chahti", "kya chahiye", "kya dhundh", "what are you looking", "why are you here")
-      .any { it in lower }) {
-      return pick(
-        listOf("mujhse baat karna acha lagta hai ", "ache dost banna acha lagta hai ")
-      )
-    }
-    if (listOf("dost", "friend banoge", "friendship", "dosti")
-      .any { it in lower }) {
-      return pick(listOf("haan ji kyun nahi ", "zaroor ji "))
-    }
-
-    // L3 — humara sawaal tha, ye unka jawab hai -> ack
-    if (askedRecently() && lower.length <= 20) {
-      for ((city, ack) in cityAcks) {
-        if (city in lower) return ack
-      }
-      return pick(listOf("nice yrr ", "acha ji ", "wah acha hai ", "kya baat hai "))
-    }
-
-    // L4 — chhota jawab
-    val isShort = lower.length <= 4 ||
-      listOf(
-        "ha", "haan", "han", "ok", "okay", "ji", "hmm", "acha",
-        "accha", "theek", "thik", "good", "fine", "nice"
-      ).any { lower == it || lower.startsWith(it + " ") }
-    if (isShort) {
-      return replyOrAsk(listOf("theek hai ji ", "acha ji ", "hmm ", "ji ji "))
-    }
-
-    // L5 — wo kuch aur pooche
-    val theyAsked = lower.contains("?") ||
-      listOf(
-        "kya", "kaise", "kese", "kahan", "kha ", "kidhar", "kyu",
-        "kyun", "kab", "kitna", "kitni", "kaun", "kaisi", "batao",
-        "bolo", "why", "when", "which", "how", "who"
-      ).any { lower.startsWith(it) }
-    if (theyAsked) {
-      return replyOrAsk(dunnoBank + thinkBank)
-    }
-
-    // L6 — greeting / compliment / romantic
-    if (listOf("hi", "hello", "hey", "hii", "heyy", "hola", "namaste").any { lower.startsWith(it) }) {
-      return replyOrAsk(greetBank)
-    }
-    if (listOf(
-        "cute", "pretty", "beautiful", "hot", "sweet", "achhi ho",
-        "mast ho", "badhiya ho", "nice ho", "love you", "miss you"
-      ).any { it in lower }) {
-      return replyOrAsk(listOf("haha acha ji ", "thank you yrr ", "tum bhi ache ho "))
-    }
-    if (listOf("marry", "shaadi", "propose").any { it in lower }) {
-      return replyOrAsk(listOf("arre itni jaldi? ", "haha pehle jaan toh lo mujhe "))
-    }
-
-    // L7 — baki sab
-    return replyOrAsk(
-      listOf(
-        pick(ackBank), pick(continueBank), pick(selfShareBank),
-        pick(ackBank), pick(ackBank), pick(selfShareBank)
-      )
+    private val EMOJI = Regex(
+        "[\\u2190-\\u21FF\\u2300-\\u23FF\\u2600-\\u27BF\\u2B00-\\u2BFF\\uFE0F\\u200D]" +
+            "|\\uD83C[\\uDF00-\\uDFFF]|\\uD83D[\\uDC00-\\uDE4F]|\\uD83E[\\uDD00-\\uDDFF]"
     )
-  }
+
+    private fun sanitize(raw: String): String {
+        var s = raw.replace(Regex("\\s*\\n+\\s*"), " ").trim()
+        s = s.replace(EMOJI, " ")
+        s = s.trim('"', '\'', '*', '_', '`', ' ')
+        s = s.removePrefix("Reply:").removePrefix("reply:").trim()
+        s = s.replace(Regex("\\s{2,}"), " ")
+        return s.trim()
+    }
+
+    private fun askOpenAI(
+        context: Context,
+        apiKey: String,
+        sender: String,
+        screenLines: List<String>,
+        newMessage: String
+    ): String {
+        val persona = Prefs.persona(context).ifBlank {
+            "a real 24 year old girl from Delhi texting on her phone, warm, casual, slightly flirty, replies in short Hinglish"
+        }
+        val history = ChatHistory.get(context, sender)
+
+        val convo = StringBuilder()
+        screenLines
+            .filterNot { it.trim().equals(newMessage.trim(), ignoreCase = true) }
+            .filterNot { it.trim().lowercase() in setOf("online", "typing…", "typing...", "last seen recently", "message", "today") }
+            .takeLast(14)
+            .forEach { convo.append(it).append("\n") }
+
+        val myOld = history.filter { it.first == "me" }.takeLast(8)
+            .joinToString(" | ") { it.second }
+
+        val systemPrompt = "You are " + persona + ", chatting with \"" + sender + "\" on a chat app. " +
+            "You are a real person, never mention AI or bot.\n\n" +
+            "MOST IMPORTANT: answer them. Every reply must directly respond to what they just said. " +
+            "Behave like a person typing back on their phone, not like an assistant.\n\n" +
+            "QUESTION RULE: ask your own question only about 5% of the time. 95% of replies are plain statements " +
+            "that answer them and stop. Do not end every reply with a question.\n\n" +
+            "LENGTH: 3 to 14 words normally. Very short replies are good and human - \"haan\", \"ok\", \"acha\", " +
+            "\"hmm sahi\", \"sach me\" are perfect. Never a paragraph.\n\n" +
+            "NO EMOJI AT ALL. Not a single emoji, not even one at the end.\n\n" +
+            "NO REPEAT: never send the same reply twice, and never reuse anything from your previous replies below.\n\n" +
+            "STYLE: lowercase Hinglish, real phone typing. Shortcuts and small mistakes are fine (yrr, yr, acha, hn, mtlb). " +
+            "No markdown, no bullets, no line breaks - one single line only.\n\n" +
+            "RULES:\n" +
+            "- Never share phone, whatsapp, insta, address, real name or photos. Say you can't share.\n" +
+            "- Never be rude, never sound formal, never sound like customer support."
+
+        val userPrompt = "Chat so far:\n" + convo +
+            "\nYour previous replies (do not repeat these): " + myOld +
+            "\nNew message from " + sender + ": " + newMessage +
+            "\n\nWrite ONLY your next reply as one line. Answer them. No emoji. No question unless it feels natural."
+
+        val conn = URL("https://api.openai.com/v1/chat/completions").openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.connectTimeout = 12000
+        conn.readTimeout = 15000
+        conn.doOutput = true
+        conn.setRequestProperty("Content-Type", "application/json")
+        conn.setRequestProperty("Authorization", "Bearer " + apiKey)
+
+        val body = JSONObject().apply {
+            put("model", "gpt-4o-mini")
+            put("temperature", 0.85)
+            put("max_tokens", 70)
+            put("presence_penalty", 0.5)
+            put("frequency_penalty", 0.6)
+            put("messages", org.json.JSONArray().apply {
+                put(JSONObject().put("role", "system").put("content", systemPrompt))
+                put(JSONObject().put("role", "user").put("content", userPrompt))
+            })
+        }
+        conn.outputStream.use { it.write(body.toString().toByteArray()) }
+
+        if (conn.responseCode != 200) throw RuntimeException("HTTP " + conn.responseCode)
+        val resp = JSONObject(conn.inputStream.bufferedReader().readText())
+        val content = resp.getJSONArray("choices").getJSONObject(0)
+            .getJSONObject("message").getString("content")
+        val cleaned = sanitize(content)
+        return if (cleaned.isBlank()) throw RuntimeException("empty") else cleaned
+    }
+
+    // ---------- templates ----------
+
+    private fun localReply(sender: String, message: String): String {
+        val lower = message.lowercase().trim()
+
+        fun List<String>.hits(text: String) = any {
+            Regex("(?<![a-z])" + Regex.escape(it) + "(?![a-z])").containsMatchIn(text)
+        }
+
+        // 1. Personal cheezein - seedha mana, par conversation chalu rakho
+        if (listOf("number", "numbr", "no do", "whatsapp", "wp", "insta", "instagram", "snap", "telegram id").hits(lower)) {
+            return pick(sender, "contact", listOf(
+                "number abhi nahi de sakti, yahan hi baat karte hain",
+                "insta pe bhi yahi hoon, id abhi yaad nahi",
+                "whatsapp is phone me nahi hai, sirf yahi chal raha",
+                "contact baad me, pehle yahan baat to karo",
+                "number dena hai to baad me, abhi yahan acha lag raha",
+                "snap nahi hai mere paas, purana zamana hai",
+                "insta pe zyada active nahi hoon, yahan reply karti hoon"
+            ))
+        }
+        if (listOf("photo", "pic", "selfi", "dp", "pic bhej").hits(lower)) {
+            return pick(sender, "photo", listOf(
+                "photo baad me, abhi phone me purani padi hain",
+                "selfie abhi achi nahi aa rahi, light kharab hai",
+                "dp dekh lo, wahi kaafi hai",
+                "photo bhejungi, pehle baat karo thodi",
+                "camera se dur hoon abhi, baad me bhejti hoon"
+            ))
+        }
+        if (listOf("milna", "milte", "meet", "mulakat", "mil sakte").hits(lower)) {
+            return pick(sender, "meet", listOf(
+                "milna to hai ek din, abhi schedule kharab hai",
+                "milne ka plan banega, pehle baat to ho jaye",
+                "haan milte hain, par pehle thoda aur jaan lo mujhe",
+                "milna acha lagega, weekend ka dekhte hain",
+                "abhi to mushkil hai, kuch hafte baad pakka"
+            ))
+        }
+        if (listOf("address", "ghar kaha", "kahan rehti", "location").hits(lower)) {
+            return pick(sender, "addr", listOf(
+                "delhi side hi rehti hoon, area baad me",
+                "address lamba hai, city se kaam chalao",
+                "yahan se hi hoon, aur aap",
+                "ghar kaha se kya hoga, pehle baat karo na"
+            ))
+        }
+        if (listOf("naam", "name", "kya bulau", "naam kya").hits(lower)) {
+            return pick(sender, "name", listOf(
+                "naam se kya hoga, yahan baat karo",
+                "guess karo na",
+                "naam batane layak nahi mera, kuch aur poocho",
+                "aap naam pe mat jao, baat pe jao"
+            ))
+        }
+        if (listOf("umar", "age", "kitne saal", "konsa saal").hits(lower)) {
+            return pick(sender, "age", listOf(
+                "umar chhoti nahi hai ab",
+                "20s me hoon, bas itna kaafi hai",
+                "guess kar lo, 20 se 25 ke beech",
+                "itna sab pooch liya, ab baat karo"
+            ))
+        }
+
+        // 2. Compliment / flirt
+        if (listOf("cute", "sundar", "pretty", "beautiful", "achi lagti", "acha lagta", "vibe", "smile", "pyari", "hot").hits(lower)) {
+            return pick(sender, "compliment", listOf(
+                "thank you, aap bhi kam nahi ho",
+                "arey itna bhi kuch nahi hai",
+                "ab itna tareef mat karo, sarm aa jayegi",
+                "aapki nazar achi hai bas",
+                "sach me, acha laga sunke",
+                "aap se achi to nahi hoon",
+                "bas bas, ab zyada mat bolo"
+            ))
+        }
+        if (listOf("pasand", "pyar", "love", "dil", "crush", "like karti").hits(lower)) {
+            return pick(sender, "love", listOf(
+                "pasand to aap bhi aa rahe ho",
+                "itni jaldi, abhi to shuru hua hai",
+                "dil aa gaya to ab kya karein",
+                "haan kaafi acha lag raha hai baat karke",
+                "dekh lo, ab sambhalo"
+            ))
+        }
+
+        // 3. Greeting
+        if (listOf("hi", "hello", "hey", "hii", "heyy", "hola", "namaste").hits(lower)) {
+            return pick(sender, "greet", listOf(
+                "heyy, kya haal",
+                "hi hi, kahan the ab tak",
+                "hello, aaj din kaisa ja raha",
+                "heyy, kaisi chal rahi hai",
+                "hi, itne der baad yaad aayi",
+                "hii, kya kiya din bhar"
+            ))
+        }
+        if (listOf("gm", "good morning", "subah").hits(lower)) {
+            return pick(sender, "gm", listOf(
+                "gm, aaj jaldi uth gaye",
+                "good morning, chai pi li",
+                "gm gm, subah subah yaad kar liya",
+                "good morning, din acha jaye"
+            ))
+        }
+        if (listOf("gn", "good night", "so rahe", "so jao").hits(lower)) {
+            return pick(sender, "gn", listOf(
+                "gn, kal baat karte hain",
+                "good night, sapne me milte hain",
+                "so jao ab, raat kaafi hai",
+                "gn, phone side me rakh do"
+            ))
+        }
+
+        // 4. Haal / kya kar rahe
+        if (listOf("kaise ho", "kaisi ho", "kya haal", "how are you", "kya chal raha").hits(lower)) {
+            return pick(sender, "how", listOf(
+                "theek hoon, aap batao",
+                "bas chal raha hai, aaj thoda slow",
+                "first class, tumhara kya haal",
+                "thik hoon yr, kaam se thaka hua",
+                "acha hoon, tum bolo"
+            ))
+        }
+        if (listOf("kya kar rah", "kya kar rahi", "kya kar rahe", "busy ho", "free ho", "kar rahi ho").hits(lower)) {
+            return pick(sender, "doing", listOf(
+                "kuch nahi, bas phone chala rahi hoon",
+                "sofa pe leti hoon aur bore ho rahi hoon",
+                "khana banane ka mann nahi kar raha, bas padi hoon",
+                "series dekh rahi thi, beech me aa gaye",
+                "kuch khaas nahi, tum batao",
+                "aaj kuch bhi productive nahi kiya"
+            ))
+        }
+        if (listOf("bore", "boring", "kya karu", "time pass").hits(lower)) {
+            return pick(sender, "bored", listOf(
+                "bore ho rahi hoon, aap aa gaye to acha laga",
+                "bore ho to baat karo na, main hoon",
+                "borepan to yahan bhi hai",
+                "kuch nahi kar rahi, baat karte hain"
+            ))
+        }
+        if (listOf("busy", "baad me", "abhi busy").hits(lower)) {
+            return pick(sender, "busy", listOf(
+                "koi baat nahi, jab free ho tab bolo",
+                "theek hai, main wait kar leti hoon",
+                "chalta hai, kaam pe dhyan do",
+                "busy ho to baad me, main hoon hi"
+            ))
+        }
+
+        // 5. Thank / bye / hasi
+        if (listOf("thank", "thanks", "shukriya", "dhanyavad", "thnx", "tysm").hits(lower)) {
+            return pick(sender, "thanks", listOf(
+                "koi baat nahi yr",
+                "itna formal mat bano",
+                "welcome welcome",
+                "arre isme thank ki kya baat",
+                "bas bas, zyada nahi"
+            ))
+        }
+        if (listOf("bye", "gtg", "chalta", "chalte", "nikal", "so rahi", "baad me baat").hits(lower)) {
+            return pick(sender, "bye", listOf(
+                "acha chalo, baad me baat karte hain",
+                "theek hai, take care",
+                "nikal rahe ho, theek hai bye",
+                "ok bye, khayal rakhna",
+                "chalo milte hain phir"
+            ))
+        }
+        if (listOf("lol", "haha", "hehe", "hahaha").hits(lower)) {
+            return pick(sender, "lol", listOf(
+                "haha sach me",
+                "hasi rok nahi pa rahi",
+                "lol yr tum bhi na",
+                "itna funny nahi tha",
+                "hahaha bas karo ab"
+            ))
+        }
+
+        // 6. Short replies
+        if (listOf("haan", "han", "hn", "yes", "yeah", "yep", "ok", "okk", "acha", "achha", "hmm", "hmmm", "sahi", "theek").hits(lower)) {
+            return pick(sender, "short", listOf(
+                "hmm",
+                "acha",
+                "sahi hai",
+                "ok ok",
+                "haan ji",
+                "theek hai",
+                "bas itna hi",
+                "hmm matlab",
+                "achha acha",
+                "ok bhai"
+            ))
+        }
+
+        // 7. Sawaal - jawab do
+        if (message.contains("?")) {
+            return pick(sender, "q", listOf(
+                "hmm pata nahi sach me, socha nahi kabhi",
+                "haan lagta hai aisa hi hota hai",
+                "kaafi had tak haan",
+                "nahi, mere saath ulta hota hai",
+                "mujhe bhi wahi lagta hai",
+                "pata nahi yr, tum batao",
+                "haan bilkul, isme kya sochna",
+                "shayad, par pakka nahi",
+                "nahi yr, aisa nahi hai"
+            ))
+        }
+
+        // 8. Default
+        return pick(sender, "else", listOf(
+            "hmm acha",
+            "sahi baat hai",
+            "haan yr samajh rahi hoon",
+            "acha laga sunke",
+            "theek hai",
+            "bilkul",
+            "sach me",
+            "matlab",
+            "hmm",
+            "ok",
+            "haan na",
+            "acha acha",
+            "wah",
+            "hmm theek"
+        ))
+    }
 }
