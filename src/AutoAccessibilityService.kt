@@ -21,6 +21,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
 import kotlin.concurrent.thread
@@ -160,6 +161,58 @@ class AutoAccessibilityService : AccessibilityService() {
         super.onTaskRemoved(rootIntent)
     }
 
+    // ===== MAINACTIVITY COMPAT (purana public API wapas) =====
+
+    var observeMode: Boolean = false
+    private var idleSince: Long = 0L
+    private var ourLastCount: Int = 0
+    private var analyzedKey: String = ""
+    private var analyzedAt: Long = 0L
+    private var menuVisible: Boolean = false
+    private var debugText: TextView? = null
+    private var pauseBtn: Button? = null
+    private var menuBg: View? = null
+    private val menuButtons: ArrayList<View> = ArrayList()
+
+    fun toggleRec() {
+        val r = recorder ?: return
+        if (r.isRecording) {
+            r.stopRecording("m1")
+            dbg("Saved m1")
+        } else {
+            r.startRecording(Prefs.queuePkg(this))
+            dbg("REC...")
+        }
+    }
+
+    fun togglePlay() {
+        val r = recorder ?: return
+        if (r.isPlaying) {
+            r.stopPlay()
+            dbg("Stop")
+            return
+        }
+        r.play(Prefs.queuePkg(this), "m1", null) { ok ->
+            dbg(if (ok) "Done" else "REC pehle karo")
+        }
+    }
+
+    fun showMenu() { menuVisible = true }
+
+    fun hideMenu() { menuVisible = false }
+
+    private fun markAnalyzed(key: String) {
+        analyzedKey = key
+        analyzedAt = System.currentTimeMillis()
+    }
+
+    private fun lockActive(key: String): Boolean =
+        analyzedKey == key && System.currentTimeMillis() - analyzedAt < 5 * 60 * 1000L
+
+    fun isWa(p: String?): Boolean = p == "com.whatsapp" || p == "com.whatsapp.w4b"
+
+    // ===== COMPAT END =====
+
     // ================= OVERLAY: bubble (tap = ON/OFF, drag = move) =================
 
     private fun dbg(msg: String) {
@@ -200,6 +253,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 true
             }
             statusText = st
+            debugText = st
             val stLp = FrameLayout.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT
@@ -244,7 +298,12 @@ class AutoAccessibilityService : AccessibilityService() {
         } catch (e: Exception) { }
         overlayView = null
         statusText = null
+        debugText = null
         bubbleView = null
+        pauseBtn = null
+        menuBg = null
+        menuButtons.clear()
+        menuVisible = false
     }
 
     private fun attachDragAndTap(v: View, action: () -> Unit) {
@@ -297,6 +356,10 @@ class AutoAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun updatePauseBtn() {
+        updateBubble()
+    }
+
     // ================= QUEUE =================
 
     fun startQueue() {
@@ -305,6 +368,9 @@ class AutoAccessibilityService : AccessibilityService() {
         wrongPkgCount = 0
         sending = false
         analyzing = false
+        observeMode = false
+        idleSince = 0L
+        ourLastCount = 0
         sentInChat = 0
         setTries = 0
         sendTries = 0
@@ -318,6 +384,7 @@ class AutoAccessibilityService : AccessibilityService() {
         wakeLock = wl
         showOverlay()
         updateBubble()
+        updatePauseBtn()
         dbg("ON")
         ObserverLog.log(this, "QUEUE ON pkg=" + Prefs.queuePkg(this))
         scheduleProcess(500)
@@ -329,11 +396,19 @@ class AutoAccessibilityService : AccessibilityService() {
         expectingChat = false
         sending = false
         analyzing = false
+        observeMode = false
+        idleSince = 0L
+        val rec = recorder
+        if (rec != null) {
+            rec.stopPlay()
+            if (rec.isRecording) rec.stopRecording("m1")
+        }
         qHandler.removeCallbacksAndMessages(null)
         handler.removeCallbacksAndMessages(null)
         try { wakeLock?.release() } catch (e: Exception) { }
         wakeLock = null
         updateBubble()
+        updatePauseBtn()
         dbg("OFF")
         ObserverLog.log(this, "QUEUE OFF")
     }
@@ -449,6 +524,7 @@ class AutoAccessibilityService : AccessibilityService() {
         lastSender = pick.name
         sending = false
         analyzing = false
+        ourLastCount = 0
         sentInChat = 0
         setTries = 0
         sendTries = 0
@@ -514,6 +590,7 @@ class AutoAccessibilityService : AccessibilityService() {
         if (lastTheirs != null) {
             if (analyzing) return
             analyzing = true
+            markAnalyzed(key)
             dbg("Reply -> " + lastTheirs.first.take(14))
             ObserverLog.log(this, "CHAT their: " + lastTheirs.first.take(30))
             replyTo(msgs, key)
@@ -539,6 +616,7 @@ class AutoAccessibilityService : AccessibilityService() {
             val b = listOf("hii", "hello ji", "heyy", "hi", "namaste ji", "hii yrr")
             text = b[(Math.random() * b.size).toInt()]
         }
+        markAnalyzed(key)
         dbg("Greet: " + text)
         ObserverLog.log(this, "GREET " + key + " -> " + text)
         typeAndSend(text)
