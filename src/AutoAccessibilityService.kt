@@ -66,6 +66,12 @@ class AutoAccessibilityService : AccessibilityService() {
     private var sentInChat: Int = 0
     private var profileBackCount: Int = 0
 
+    // SEND ENGINE counters (mic/voice mode loop rokne ke liye)
+    private var setTries = 0
+    private var sendTries = 0
+    private var backTries = 0
+    private var voiceFixTries = 0
+
     // BRAIN: 1 min WAIT -> naqsh auto-play (msg aaya -> turant queue)
     private var observeMode: Boolean = false
     private var idleSince: Long = 0L
@@ -145,12 +151,18 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     // ===== [WA] package + viewId helpers =====
-    private fun pkgOf(n: AccessibilityNodeInfo?): String? = n?.packageName?.toString()
+    private fun pkgOf(n: AccessibilityNodeInfo?): String? {
+        if (n == null) return null
+        val p = n.packageName
+        if (p == null) return null
+        return p.toString()
+    }
 
     private fun isWa(p: String?): Boolean = p == "com.whatsapp" || p == "com.whatsapp.w4b"
 
     private fun idOf(n: AccessibilityNodeInfo?): String {
-        val v = n?.viewIdResourceName
+        if (n == null) return ""
+        val v = n.viewIdResourceName
         return v ?: ""
     }
 
@@ -659,6 +671,10 @@ class AutoAccessibilityService : AccessibilityService() {
         observeMode = false
         idleSince = 0L
         ourLastCount = 0
+        setTries = 0
+        sendTries = 0
+        backTries = 0
+        voiceFixTries = 0
         qHandler.removeCallbacksAndMessages(null)
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         try { wakeLock?.release() } catch (e: Exception) { }
@@ -699,6 +715,10 @@ class AutoAccessibilityService : AccessibilityService() {
         analyzing = false
         ourLastCount = 0
         sentInChat = 0
+        setTries = 0
+        sendTries = 0
+        backTries = 0
+        voiceFixTries = 0
         dbg("Open: " + pick.name)
         ObserverLog.log(this, "OPEN " + pick.name + " badge=" + pick.isBadge)
         clickRowTextArea(pick.node, pick.name)
@@ -851,12 +871,12 @@ class AutoAccessibilityService : AccessibilityService() {
         val contextLines = recent.map {
             if (it.second) "You: " + it.first else "Them: " + it.first
         }
-        var lastTheirs = msgs.lastOrNull()
+        var lastTheirs: Pair<String, Boolean>? = null
         for (m in msgs) {
             if (!m.second) lastTheirs = m
         }
-        val newMsg: String
-        if (lastTheirs != null) newMsg = lastTheirs.first else return
+        if (lastTheirs == null) return
+        val newMsg = lastTheirs.first
         thread {
             var reply: String? = null
             try {
@@ -1119,6 +1139,66 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     // ============ BLOCK 5: SEND + NAVIGATION + HELPERS ============
+
+    // WA composer voice-note mode me chala jata hai kabhi kabhi.
+    // Pehle usse cancel karo, warna text set nahi hota aur mic khula reh jata hai.
+    private val TIMER_RE = Regex("^\\d{1,2}:\\d{2}$")
+
+    private fun collectBottomLeaves(
+        node: AccessibilityNodeInfo,
+        out: MutableList<AccessibilityNodeInfo>,
+        minTop: Int,
+        depth: Int
+    ) {
+        if (depth > 18) return
+        val t = node.text?.toString()
+        val cd = node.contentDescription?.toString()
+        if ((t != null && t.trim().isNotEmpty()) || (cd != null && cd.trim().isNotEmpty())) {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (!r.isEmpty && r.top > minTop) out.add(node)
+        }
+        for (i in 0 until node.childCount) {
+            val c = node.getChild(i)
+            if (c == null) continue
+            collectBottomLeaves(c, out, minTop, depth + 1)
+        }
+    }
+
+    private fun inVoiceMode(root: AccessibilityNodeInfo): Boolean {
+        val dh = resources.displayMetrics.heightPixels
+        val nodes = ArrayList<AccessibilityNodeInfo>()
+        collectBottomLeaves(root, nodes, (dh * 0.62).toInt(), 0)
+        for (n in nodes) {
+            val t = n.text?.toString()?.trim() ?: ""
+            val cd = n.contentDescription?.toString()?.trim() ?: ""
+            if (TIMER_RE.matches(t)) return true
+            if (cd.equals("pause", ignoreCase = true)) return true
+            if (cd.equals("delete", ignoreCase = true)) return true
+            if (t.equals("Pause", ignoreCase = true)) return true
+        }
+        return false
+    }
+
+    private fun exitVoiceMode(root: AccessibilityNodeInfo): Boolean {
+        if (!inVoiceMode(root)) return false
+        val dh = resources.displayMetrics.heightPixels
+        val nodes = ArrayList<AccessibilityNodeInfo>()
+        collectBottomLeaves(root, nodes, (dh * 0.62).toInt(), 0)
+        // 1) trash / delete / cancel par click
+        for (n in nodes) {
+            val t = n.text?.toString()?.trim()?.lowercase() ?: ""
+            val cd = n.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+            if (cd.contains("delete") || cd.contains("cancel") || cd.contains("discard") ||
+                t.contains("delete") || t.contains("cancel")) {
+                if (clickUp(n)) return true
+            }
+        }
+        // 2) fallback: back = recording cancel (chat chhootega nahi)
+        performGlobalAction(GLOBAL_ACTION_BACK)
+        return true
+    }
+
     private fun typeAndSend(reply: String) {
         if (sending) {
             dbg("Busy")
@@ -1129,52 +1209,68 @@ class AutoAccessibilityService : AccessibilityService() {
         lockAt[lastSender] = System.currentTimeMillis()
         sending = true
         pendingReply = reply
-        val root = rootInActiveWindow
-        if (isWa(pkgOf(root))) {
-            if (root != null) {
-                val f = findInput(root)
-                if (f != null) {
-                    val fr = Rect()
-                    f.getBoundsInScreen(fr)
-                    if (!fr.isEmpty) {
-                        tap(((fr.left + fr.right) / 2).toFloat(), ((fr.top + fr.bottom) / 2).toFloat())
-                    }
-                }
-            }
-            handler.postDelayed({ doSetText() }, 450)
-            return
-        }
+        setTries = 0
+        sendTries = 0
+        voiceFixTries = 0
+        dbg("Type")
+        // [FIX] koi tap nahi - tap mic par lag jata tha aur recording khul jati thi
         doSetText()
     }
 
     private fun doSetText() {
         if (!queueActive) { sending = false; return }
+        if (setTries >= 8) { bailBack("TEXT FAIL"); return }
+        setTries++
         val root = rootInActiveWindow
-        var field: AccessibilityNodeInfo? = null
-        if (root != null) field = findInput(root)
+        if (root == null) {
+            handler.postDelayed({ doSetText() }, 600)
+            return
+        }
+        val pkg = pkgOf(root)
+        if (pkg != Prefs.queuePkg(this)) {
+            handler.postDelayed({ doSetText() }, 600)
+            return
+        }
+
+        // recording chal rahi hai -> composer text nahi lega
+        if (isWa(pkg) && voiceFixTries < 3 && inVoiceMode(root)) {
+            voiceFixTries++
+            dbg("Voice mode off")
+            ObserverLog.log(this, "VOICE MODE -> cancel")
+            exitVoiceMode(root)
+            handler.postDelayed({ doSetText() }, 700)
+            return
+        }
+
+        val field = findInput(root)
         if (field == null) {
             handler.postDelayed({ doSetText() }, 600)
             return
         }
+
         val args = Bundle()
         args.putCharSequence(
             AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
             pendingReply
         )
-        dbg("Typing...")
+        field.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        dbg("Typing...")
         handler.postDelayed({
             if (!queueActive) { sending = false; return@postDelayed }
-            val root2 = rootInActiveWindow
-            var field2: AccessibilityNodeInfo? = null
-            if (root2 != null) field2 = findInput(root2)
-            val txt = field2?.text?.toString() ?: ""
+            val r2 = rootInActiveWindow
+            if (r2 == null) {
+                doSetText()
+                return@postDelayed
+            }
+            val f2 = findInput(r2)
+            val txt = f2?.text?.toString() ?: ""
             if (txt.contains(pendingReply)) {
                 sendFlow()
             } else {
                 doSetText()
             }
-        }, 700)
+        }, 650)
     }
 
     private fun findSendNodeInRow(
@@ -1236,53 +1332,92 @@ class AutoAccessibilityService : AccessibilityService() {
 
     private fun sendFlow() {
         if (!queueActive) { sending = false; return }
+        if (sendTries >= 4) { bailBack("SEND FAIL"); return }
         val root = rootInActiveWindow
-        var field: AccessibilityNodeInfo? = null
-        if (root != null) field = findInput(root)
-        if (root == null || field == null) {
-            handler.postDelayed({ sendFlow() }, 700)
+        if (root == null) {
+            handler.postDelayed({ sendFlow() }, 600)
             return
         }
+        val wa = isWa(pkgOf(root))
+
+        // recording chal rahi hai -> text kha jayega, pehle cancel
+        if (wa && inVoiceMode(root)) {
+            dbg("Voice mode -> cancel")
+            ObserverLog.log(this, "VOICE MODE cancel (send)")
+            exitVoiceMode(root)
+            handler.postDelayed({ doSetText() }, 700)
+            return
+        }
+
+        val field = findInput(root)
+        if (field == null) {
+            sendTries++
+            handler.postDelayed({ doSetText() }, 600)
+            return
+        }
+        val current = field.text?.toString() ?: ""
+        if (!current.contains(pendingReply)) {
+            // text set nahi raha -> dobara type, send par blind tap nahi
+            sendTries++
+            doSetText()
+            return
+        }
+
+        sendTries++
         val fr = Rect()
         field.getBoundsInScreen(fr)
-        if (fr.isEmpty) {
-            handler.postDelayed({ sendFlow() }, 700)
-            return
-        }
         val dw = resources.displayMetrics.widthPixels
-        val btn = findSendNodeInRow(root, fr, dw)
-        var sx = dw * 0.885f
-        var sy = ((fr.top + fr.bottom) / 2).toFloat()
-        if (btn != null) {
-            val br = Rect()
-            btn.getBoundsInScreen(br)
-            if (!br.isEmpty) {
-                sx = ((br.left + br.right) / 2).toFloat()
-                sy = ((br.top + br.bottom) / 2).toFloat()
-            }
+        var btn = findByIdSuffix(root, "send", 0)
+        if (btn == null) btn = findSendNodeInRow(root, fr, dw)
+
+        if (btn != null && sendTries == 1) {
+            // pehli koshish: sirf ACTION_CLICK, koi coordinate tap nahi (mic safe)
             dbg("SEND click")
             btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         } else {
-            dbg("SEND tap")
-            tap(sx, sy)
+            // retry: pehle mic/send button ki asli jagah, phir node, phir kinara
+            val mic = if (wa) findByIdSuffix(root, "voice_note_btn", 0) else null
+            val mr = Rect()
+            if (mic != null) mic.getBoundsInScreen(mr)
+            if (!mr.isEmpty) {
+                dbg("SEND tap btn")
+                tap(((mr.left + mr.right) / 2).toFloat(), ((mr.top + mr.bottom) / 2).toFloat())
+            } else if (btn != null) {
+                val br = Rect()
+                btn.getBoundsInScreen(br)
+                if (!br.isEmpty) {
+                    dbg("SEND tap node")
+                    tap(((br.left + br.right) / 2).toFloat(), ((br.top + br.bottom) / 2).toFloat())
+                } else {
+                    dbg("SEND tap edge")
+                    tap(dw - dp(24), ((fr.top + fr.bottom) / 2).toFloat())
+                }
+            } else {
+                dbg("SEND tap edge")
+                tap(dw - dp(24), ((fr.top + fr.bottom) / 2).toFloat())
+            }
         }
+
         handler.postDelayed({
             if (!queueActive) { sending = false; return@postDelayed }
-            val root2 = rootInActiveWindow
-            var field2: AccessibilityNodeInfo? = null
-            if (root2 != null) field2 = findInput(root2)
-            if (field2 == null) {
-                handler.postDelayed({ sendFlow() }, 700)
+            val r2 = rootInActiveWindow
+            if (r2 == null) {
+                handler.postDelayed({ sendFlow() }, 600)
                 return@postDelayed
             }
-            val txt = (field2.text?.toString() ?: "").trim()
-            if (txt.isEmpty() || txt.equals("say something", ignoreCase = true)) {
+            val f2 = findInput(r2)
+            val txt = (f2?.text?.toString() ?: "").trim()
+            if (txt.contains(pendingReply)) {
+                sendFlow()
+            } else if (txt.isEmpty() || txt.equals("say something", ignoreCase = true)) {
                 dbg("SENT!")
+                sendTries = 0
                 onSent()
             } else {
-                sendFlow()
+                sendTries = 0
+                onSent()
             }
-        }, 900)
+        }, 800)
     }
 
     private fun onSent() {
@@ -1319,45 +1454,72 @@ class AutoAccessibilityService : AccessibilityService() {
         }, 600)
     }
 
+    private fun bailBack(tag: String) {
+        dbg(tag)
+        ObserverLog.log(this, tag + " " + lastSender)
+        sending = false
+        analyzing = false
+        setTries = 0
+        sendTries = 0
+        val root = rootInActiveWindow
+        if (root != null && isWa(pkgOf(root)) && inVoiceMode(root)) {
+            exitVoiceMode(root)
+        }
+        goNextOrBack()
+    }
+
     private fun goNextOrBack() {
         if (!queueActive) return
+        sending = false
+        analyzing = false
+        backTries = 0
+        stepBack()
+    }
+
+    // back ko verify karke repeat karta hai: keyboard ya recording pehla
+    // back kha jati hai, isliye ek back par rukna galat tha.
+    private fun stepBack() {
+        if (!queueActive) return
+        if (backTries >= 3) {
+            backTries = 0
+            return
+        }
+        backTries++
         val root = rootInActiveWindow
-        if (root != null) {
-            val node = findNodeWithText(root, "next unread", 0)
-            if (node != null) {
-                var target: AccessibilityNodeInfo? = node
-                var steps = 0
-                while (target != null && !target.isClickable && steps < 6) {
-                    target = target.parent
-                    steps++
-                }
-                var ok = false
-                if (target != null && target.isClickable) {
-                    ok = target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                }
-                if (!ok) {
-                    val r = Rect()
-                    node.getBoundsInScreen(r)
-                    if (!r.isEmpty) {
-                        tap(((r.left + r.right) / 2).toFloat(), ((r.top + r.bottom) / 2).toFloat())
-                        ok = true
-                    }
-                }
-                if (ok) {
-                    dbg("Next unread")
-                    ObserverLog.log(this, "NEXT UNREAD")
-                    expectingChat = true
-                    sending = false
-                    analyzing = false
-                    ourLastCount = 0
-                    sentInChat = 0
-                    return
-                }
+        if (backTries == 1 && root != null) {
+            val next = findNodeWithText(root, "next unread", 0)
+            if (next != null && clickUp(next)) {
+                dbg("Next unread")
+                ObserverLog.log(this, "NEXT UNREAD")
+                expectingChat = true
+                sending = false
+                analyzing = false
+                ourLastCount = 0
+                sentInChat = 0
+                backTries = 0
+                return
             }
         }
-        dbg("Back to list")
-        ObserverLog.log(this, "BACK")
+        dbg("Back " + backTries)
+        ObserverLog.log(this, "BACK " + backTries)
         performGlobalAction(GLOBAL_ACTION_BACK)
+        handler.postDelayed({
+            if (!queueActive) return@postDelayed
+            val r2 = rootInActiveWindow
+            if (r2 == null) return@postDelayed
+            val pkg = pkgOf(r2)
+            if (pkg != Prefs.queuePkg(this)) {
+                backTries = 0
+                return@postDelayed
+            }
+            if (isInChat(r2)) {
+                stepBack()
+            } else {
+                backTries = 0
+                sentInChat = 0
+                expectingChat = false
+            }
+        }, 600)
     }
 
     private fun findLeafWithText(
