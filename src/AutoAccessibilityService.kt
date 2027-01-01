@@ -25,13 +25,82 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import kotlin.concurrent.thread
 
-// [MINIMAL] Sirf ek kaam: WhatsApp list par unread (green dot) rows ko
-// upar se neeche kholo, last msg ka reply bhejo, list par wapas.
-// App WhatsApp se bahar kabhi nahi jayegi.
+// [CORE] Ek hi kaam: target app ki chat list par unread rows upar se neeche
+// kholo -> last msg ka reply bhejo -> list par wapas. App se bahar nahi jate.
+// Multi-app: naya app add karne ke liye sirf SPECS me entry badalni hai.
 class AutoAccessibilityService : AccessibilityService() {
+
+    // ---------- APP SPECS (naya app = nayi entry, code same) ----------
+    private class AppSpec(
+        val entryIds: List<String>,
+        val msgIds: List<String>,
+        val sendIds: List<String>,
+        val rowNameIds: List<String>,
+        val unreadIds: List<String>,
+        val unreadCd: List<String>,
+        val listHints: List<String>,
+        val profileHints: List<String>,
+        val listTabs: List<String>
+    )
+
+    private val WA_SPEC = AppSpec(
+        entryIds = listOf("entry"),
+        msgIds = listOf("message_text"),
+        sendIds = listOf("send"),
+        rowNameIds = listOf("conversations_row_contact_name"),
+        unreadIds = listOf("conversations_row_message_count"),
+        unreadCd = listOf("unread"),
+        listHints = listOf("search or start new chat", "new chat"),
+        profileHints = listOf("contact info", "group info"),
+        listTabs = listOf("Chats")
+    )
+
+    private val SPECS: Map<String, AppSpec> = mapOf(
+        "com.whatsapp" to WA_SPEC,
+        "com.whatsapp.w4b" to WA_SPEC,
+        "com.instagram.android" to AppSpec(
+            entryIds = listOf("row_thread_composer_edittext", "message_composer_text_input"),
+            msgIds = listOf("message_text", "row_thread_composer_text_input"),
+            sendIds = listOf("row_thread_composer_button_send"),
+            rowNameIds = listOf("row_thread_text"),
+            unreadIds = listOf("row_thread_unread", "unread_badge"),
+            unreadCd = listOf("unread"),
+            listHints = listOf("search", "your messages"),
+            profileHints = emptyList(),
+            listTabs = emptyList()
+        ),
+        "org.telegram.messenger" to AppSpec(
+            entryIds = listOf("chat_edittext", "message_edittext"),
+            msgIds = listOf("message_text"),
+            sendIds = listOf("chat_send_button", "send_button"),
+            rowNameIds = listOf("dialog_title"),
+            unreadIds = listOf("dialog_unread_badge"),
+            unreadCd = listOf("unread"),
+            listHints = emptyList(),
+            profileHints = emptyList(),
+            listTabs = emptyList()
+        ),
+        "com.facebook.orca" to AppSpec(
+            entryIds = listOf("message_text_input"),
+            msgIds = listOf("message_text_view"),
+            sendIds = listOf("send_button"),
+            rowNameIds = listOf("conversation_title"),
+            unreadIds = listOf("unread_badge"),
+            unreadCd = listOf("unread"),
+            listHints = emptyList(),
+            profileHints = emptyList(),
+            listTabs = emptyList()
+        )
+    )
+
+    private fun specFor(pkg: String?): AppSpec? {
+        if (pkg == null) return null
+        return SPECS[pkg]
+    }
 
     companion object {
         var instance: AutoAccessibilityService? = null
+        var recorder: MacroRecorder? = null   // MainActivity/UI compatibility
         @Volatile var queueActive: Boolean = false
         private val handler: Handler = Handler(Looper.getMainLooper())
         private val qHandler: Handler = Handler(Looper.getMainLooper())
@@ -65,6 +134,7 @@ class AutoAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instance = this
+        recorder = MacroRecorder(this)
         val info = AccessibilityServiceInfo()
         info.eventTypes = AccessibilityEvent.TYPES_ALL_MASK
         info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
@@ -80,6 +150,7 @@ class AutoAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         stopQueue()
         hideOverlay()
+        recorder = null
         instance = null
         return super.onUnbind(intent)
     }
@@ -89,7 +160,7 @@ class AutoAccessibilityService : AccessibilityService() {
         super.onTaskRemoved(rootIntent)
     }
 
-    // ================= OVERLAY: sirf bubble (tap = ON/OFF, drag = move) =================
+    // ================= OVERLAY: bubble (tap = ON/OFF, drag = move) =================
 
     private fun dbg(msg: String) {
         handler.post {
@@ -289,19 +360,18 @@ class AutoAccessibilityService : AccessibilityService() {
         if (!Prefs.masterEnabled(this)) return
         if (sending || analyzing) return
         val pkg = Prefs.queuePkg(this)
+        val spec = specFor(pkg)
         val root = rootInActiveWindow
         if (root == null) return
 
-        // WhatsApp ke bahar hai -> chup chap wait, home/back kuch nahi
-        val currentPkg = pkgOf(root)
-        if (currentPkg != pkg) {
+        // target app ke bahar -> chup chap wait
+        if (pkgOf(root) != pkg) {
             wrongPkgCount++
-            if (wrongPkgCount == 3) dbg("WhatsApp kholo")
+            if (wrongPkgCount == 3) dbg("App kholo")
             return
         }
         wrongPkgCount = 0
 
-        // "leave" dialog
         if (findNodeWithText(root, "are you sure to leave", 0) != null) {
             val cancelBtn = findNodeWithText(root, "cancel", 0)
             if (cancelBtn != null) {
@@ -311,8 +381,7 @@ class AutoAccessibilityService : AccessibilityService() {
             return
         }
 
-        // chat khuli hai
-        if (isInChat(root)) {
+        if (isInChat(root, spec)) {
             profileBackCount = 0
             if (expectingChat) {
                 expectingChat = false
@@ -321,13 +390,12 @@ class AutoAccessibilityService : AccessibilityService() {
                 dbg("Chat: " + lastSender)
                 return
             }
-            handleChat(root)
+            handleChat(root, spec)
             return
         }
         expectingChat = false
 
-        // profile page -> chat kholo warna back
-        if (isProfile(root)) {
+        if (isProfile(root, spec)) {
             profileBackCount++
             val chatBtn = findExactText(root, "Message", 0) ?: findExactText(root, "Chat", 0)
             if (chatBtn != null) {
@@ -344,11 +412,10 @@ class AutoAccessibilityService : AccessibilityService() {
             return
         }
 
-        // list -> sabse upar wali unread row
-        if (isOnList(root)) {
-            val rows = findUnreadRows(root)
+        if (isOnList(root, spec)) {
+            val rows = findUnreadRows(root, spec)
             if (rows.isEmpty()) {
-                dbg("List: koi unread nahi")
+                dbg("Koi unread nahi")
                 return
             }
             var pick: WorkRow? = null
@@ -365,11 +432,15 @@ class AutoAccessibilityService : AccessibilityService() {
             return
         }
 
-        // koi aur WhatsApp screen (Calls/Updates/Archive) -> Chats tab par aa jao
-        val chatsTab = findExactText(root, "Chats", 0)
-        if (chatsTab != null && clickUp(chatsTab)) {
-            dbg("Chats tab")
-            return
+        // koi aur screen -> list tab par wapas (WhatsApp/IG me tabs)
+        if (spec != null) {
+            for (tab in spec.listTabs) {
+                val n = findExactText(root, tab, 0)
+                if (n != null && clickUp(n)) {
+                    dbg("Tab: " + tab)
+                    return
+                }
+            }
         }
         dbg("Idle")
     }
@@ -417,18 +488,18 @@ class AutoAccessibilityService : AccessibilityService() {
 
     // ================= CHAT =================
 
-    private fun handleChat(root: AccessibilityNodeInfo) {
+    private fun handleChat(root: AccessibilityNodeInfo, spec: AppSpec?) {
         if (System.currentTimeMillis() - openedAt < 2000) {
             dbg("Loading")
             scheduleProcess(1200)
             return
         }
         val key = lastSender
-        val msgs = scrapeMessages(root)
+        val msgs = scrapeMessages(root, spec)
         ObserverLog.log(this, "CHAT " + key + " msgs=" + msgs.size)
 
         if (sentInChat >= MAX_SENDS) {
-            dbg("Ho gaya -> next")
+            dbg("Ho gaya -> list")
             goBackToList()
             return
         }
@@ -449,12 +520,11 @@ class AutoAccessibilityService : AccessibilityService() {
             return
         }
 
-        // text msg nahi mila (photo/voice) -> pehla msg khud bhejo
         if (!chatLocked(key)) {
             greetFirst(key)
             return
         }
-        dbg("Kuch nahi -> back")
+        dbg("Kuch nahi -> list")
         goBackToList()
     }
 
@@ -494,7 +564,7 @@ class AutoAccessibilityService : AccessibilityService() {
             }
             analyzing = false
             if (reply.isNullOrBlank()) {
-                dbg("Reply fail -> next")
+                dbg("Reply fail -> list")
                 ObserverLog.log(this, "REPLY FAIL " + sender)
                 handler.post { goBackToList() }
                 return@thread
@@ -543,7 +613,6 @@ class AutoAccessibilityService : AccessibilityService() {
         sendTries = 0
         voiceFixTries = 0
         dbg("Type")
-        // koi tap nahi - tap mic par lag jata tha
         doSetText()
     }
 
@@ -556,12 +625,13 @@ class AutoAccessibilityService : AccessibilityService() {
             handler.postDelayed({ doSetText() }, 600)
             return
         }
-        if (pkgOf(root) != Prefs.queuePkg(this)) {
+        val pkg = pkgOf(root)
+        if (pkg != Prefs.queuePkg(this)) {
             handler.postDelayed({ doSetText() }, 600)
             return
         }
+        val spec = specFor(pkg)
 
-        // recording chal rahi hai -> pehle cancel
         if (voiceFixTries < 3 && inVoiceMode(root)) {
             voiceFixTries++
             dbg("Voice mode off")
@@ -571,7 +641,7 @@ class AutoAccessibilityService : AccessibilityService() {
             return
         }
 
-        val field = findInput(root)
+        val field = findInput(root, spec)
         if (field == null) {
             handler.postDelayed({ doSetText() }, 600)
             return
@@ -591,7 +661,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 doSetText()
                 return@postDelayed
             }
-            val f2 = findInput(r2)
+            val f2 = findInput(r2, specFor(pkgOf(r2)))
             val txt = f2?.text?.toString() ?: ""
             if (txt.contains(pendingReply)) sendNow() else doSetText()
         }, 650)
@@ -605,13 +675,15 @@ class AutoAccessibilityService : AccessibilityService() {
             handler.postDelayed({ sendNow() }, 600)
             return
         }
+        val pkg = pkgOf(root)
+        val spec = specFor(pkg)
         if (inVoiceMode(root)) {
             dbg("Voice mode -> cancel")
             exitVoiceMode(root)
             handler.postDelayed({ doSetText() }, 700)
             return
         }
-        val field = findInput(root)
+        val field = findInput(root, spec)
         if (field == null) {
             sendTries++
             handler.postDelayed({ doSetText() }, 600)
@@ -628,34 +700,26 @@ class AutoAccessibilityService : AccessibilityService() {
         val fr = Rect()
         field.getBoundsInScreen(fr)
         val dw = resources.displayMetrics.widthPixels
-        var btn = findByIdSuffix(root, "send", 0)
-        if (btn == null) btn = findSendButton(root, fr, dw)
+        var btn: AccessibilityNodeInfo? = null
+        if (spec != null) btn = findAnyById(root, spec.sendIds)
+        if (btn == null) btn = findSendButton(root, fr, dw, spec)
 
         if (btn != null && sendTries == 1) {
-            // pehli koshish: sirf click (mic safe)
             dbg("SEND click")
             btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        } else {
-            val mic = findByIdSuffix(root, "voice_note_btn", 0)
-            val mr = Rect()
-            if (mic != null) mic.getBoundsInScreen(mr)
-            if (!mr.isEmpty) {
-                dbg("SEND tap btn")
-                tap(((mr.left + mr.right) / 2).toFloat(), ((mr.top + mr.bottom) / 2).toFloat())
-            } else if (btn != null) {
-                val br = Rect()
-                btn.getBoundsInScreen(br)
-                if (!br.isEmpty) {
-                    dbg("SEND tap node")
-                    tap(((br.left + br.right) / 2).toFloat(), ((br.top + br.bottom) / 2).toFloat())
-                } else {
-                    dbg("SEND tap edge")
-                    tap(dw - dp(24), ((fr.top + fr.bottom) / 2).toFloat())
-                }
+        } else if (btn != null) {
+            val br = Rect()
+            btn.getBoundsInScreen(br)
+            if (!br.isEmpty) {
+                dbg("SEND tap node")
+                tap(((br.left + br.right) / 2).toFloat(), ((br.top + br.bottom) / 2).toFloat())
             } else {
                 dbg("SEND tap edge")
                 tap(dw - dp(24), ((fr.top + fr.bottom) / 2).toFloat())
             }
+        } else {
+            dbg("SEND tap edge")
+            tap(dw - dp(24), ((fr.top + fr.bottom) / 2).toFloat())
         }
 
         handler.postDelayed({
@@ -665,7 +729,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 handler.postDelayed({ sendNow() }, 600)
                 return@postDelayed
             }
-            val f2 = findInput(r2)
+            val f2 = findInput(r2, specFor(pkgOf(r2)))
             val txt = (f2?.text?.toString() ?: "").trim()
             if (txt.contains(pendingReply)) {
                 sendNow()
@@ -689,7 +753,7 @@ class AutoAccessibilityService : AccessibilityService() {
         handler.postDelayed({ goBackToList() }, 400)
     }
 
-    // ================= BACK (sirf WhatsApp ke andar) =================
+    // ================= BACK (sirf target app ke andar) =================
 
     private fun goBackToList() {
         if (!queueActive) return
@@ -703,9 +767,10 @@ class AutoAccessibilityService : AccessibilityService() {
         if (!queueActive) return
         val root = rootInActiveWindow
         if (root == null) return
-        if (pkgOf(root) != Prefs.queuePkg(this)) return   // WhatsApp ke bahar -> kuch nahi
+        val pkg = pkgOf(root)
+        if (pkg != Prefs.queuePkg(this)) return
 
-        if (isOnList(root)) {                              // list par pahunch gaya -> ruk jao
+        if (isOnList(root, specFor(pkg))) {
             backTries = 0
             sentInChat = 0
             expectingChat = false
@@ -723,22 +788,25 @@ class AutoAccessibilityService : AccessibilityService() {
         handler.postDelayed({ if (queueActive) stepBack() }, 600)
     }
 
-    // ================= LIST / UNREAD DETECT =================
+    // ================= UNREAD ROWS =================
 
     private class WorkRow(var node: AccessibilityNodeInfo, var name: String, var top: Int)
 
-    // green dot / unread badge wali rows, upar se neeche
-    private fun findUnreadRows(root: AccessibilityNodeInfo): List<WorkRow> {
+    private fun findUnreadRows(root: AccessibilityNodeInfo, spec: AppSpec?): List<WorkRow> {
         val dw = resources.displayMetrics.widthPixels
         val out = ArrayList<WorkRow>()
         val seen = HashSet<String>()
         val seeds = ArrayList<AccessibilityNodeInfo>()
-        collectByIdSuffix(root, "conversations_row_message_count", seeds, 0)
-        collectByCd(root, "unread", seeds, 0)
+        if (spec != null) {
+            for (id in spec.unreadIds) collectByIdSuffix(root, id, seeds, 0)
+            for (cd in spec.unreadCd) collectByCd(root, cd, seeds, 0)
+        } else {
+            collectByCd(root, "unread", seeds, 0)
+        }
         for (s in seeds) {
             val row = findRowContainer(s, dw, 0)
             if (row == null) continue
-            val name = rowName(row, s)
+            val name = rowName(row, s, spec)
             if (name == null || name.isEmpty()) continue
             if (isSystemRow(name)) continue
             if (!seen.add(name)) continue
@@ -747,15 +815,20 @@ class AutoAccessibilityService : AccessibilityService() {
             if (r.isEmpty) continue
             out.add(WorkRow(row, name, r.top))
         }
+        if (out.isEmpty() && spec == null) {
+            findSignalsIn(root, dw, out, seen, 0)
+        }
         out.sortBy { it.top }
         return out
     }
 
-    private fun rowName(row: AccessibilityNodeInfo, seed: AccessibilityNodeInfo): String? {
-        val n = findByIdSuffix(row, "conversations_row_contact_name", 0)
-        if (n != null) {
-            val t = n.text?.toString()
-            if (t != null && t.trim().isNotEmpty()) return t.trim()
+    private fun rowName(row: AccessibilityNodeInfo, seed: AccessibilityNodeInfo, spec: AppSpec?): String? {
+        if (spec != null) {
+            val n = findAnyById(row, spec.rowNameIds)
+            if (n != null) {
+                val t = n.text?.toString()
+                if (t != null && t.trim().isNotEmpty()) return t.trim()
+            }
         }
         val cd = row.contentDescription?.toString()
         if (cd != null && cd.contains(",")) {
@@ -784,6 +857,45 @@ class AutoAccessibilityService : AccessibilityService() {
         return findRowContainer(p, dw, depth + 1)
     }
 
+    // generic fallback: right side ka chhota digit = unread badge
+    private fun findSignalsIn(
+        node: AccessibilityNodeInfo,
+        dw: Int,
+        out: MutableList<WorkRow>,
+        seen: HashSet<String>,
+        depth: Int
+    ) {
+        if (depth > 18) return
+        if (node.childCount == 0) {
+            val t = node.text?.toString()?.trim()
+            if (t != null && t.matches(Regex("^\\d{1,2}$"))) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (!r.isEmpty && ((r.left + r.right) / 2) > dw * 0.60) {
+                    val row = findRowContainer(node, dw, 0)
+                    if (row != null) {
+                        val texts = ArrayList<String>()
+                        collectLeafTexts(row, texts, 0)
+                        for (x in texts) {
+                            if (x.length in 2..30 &&
+                                !x.contains(":") &&
+                                !x.matches(Regex("^\\d{1,2}(:\\d{2})?.*")) &&
+                                !isSystemRow(x)
+                            ) {
+                                if (seen.add(x)) out.add(WorkRow(row, x, r.top))
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val c = node.getChild(i)
+            if (c != null) findSignalsIn(c, dw, out, seen, depth + 1)
+        }
+    }
+
     private fun isSystemRow(name: String): Boolean {
         if (name.contains("TOKI TEAM", ignoreCase = true)) return true
         if (name == "My chat room") return true
@@ -805,17 +917,25 @@ class AutoAccessibilityService : AccessibilityService() {
         return p.toString()
     }
 
-    private fun isWa(p: String?): Boolean = p == "com.whatsapp" || p == "com.whatsapp.w4b"
-
     private fun idOf(n: AccessibilityNodeInfo?): String {
         if (n == null) return ""
         val v = n.viewIdResourceName
         return v ?: ""
     }
 
-    private fun isInChat(root: AccessibilityNodeInfo): Boolean {
-        if (findByIdSuffix(root, "entry", 0) != null) return true
-        val field = findInput(root)
+    private fun findAnyById(node: AccessibilityNodeInfo, suffixes: List<String>): AccessibilityNodeInfo? {
+        for (s in suffixes) {
+            val f = findByIdSuffix(node, s, 0)
+            if (f != null) return f
+        }
+        return null
+    }
+
+    private fun isInChat(root: AccessibilityNodeInfo, spec: AppSpec?): Boolean {
+        if (spec != null) {
+            if (findAnyById(root, spec.entryIds) != null) return true
+        }
+        val field = findInput(root, spec)
         if (field == null) return false
         val r = Rect()
         field.getBoundsInScreen(r)
@@ -823,16 +943,28 @@ class AutoAccessibilityService : AccessibilityService() {
         return r.top > dh * 0.55
     }
 
-    private fun isOnList(root: AccessibilityNodeInfo): Boolean {
-        if (findByIdSuffix(root, "conversations_row_contact_name", 0) != null) return true
-        if (findNodeWithText(root, "search or start new chat", 0) != null) return true
-        return false
+    private fun isOnList(root: AccessibilityNodeInfo, spec: AppSpec?): Boolean {
+        if (spec != null) {
+            if (findAnyById(root, spec.rowNameIds) != null) return true
+            for (h in spec.listHints) {
+                if (findNodeWithText(root, h, 0) != null) return true
+            }
+            return false
+        }
+        if (findNodeWithText(root, "search", 0) != null) return true
+        return findNodeWithText(root, "unread", 0) != null
     }
 
-    private fun isProfile(root: AccessibilityNodeInfo): Boolean {
-        if (findByIdSuffix(root, "entry", 0) != null) return false
-        return findNodeWithText(root, "contact info", 0) != null ||
-                findNodeWithText(root, "group info", 0) != null
+    private fun isProfile(root: AccessibilityNodeInfo, spec: AppSpec?): Boolean {
+        if (spec != null) {
+            if (findAnyById(root, spec.entryIds) != null) return false
+            for (h in spec.profileHints) {
+                if (findNodeWithText(root, h, 0) != null) return true
+            }
+            return false
+        }
+        return findNodeWithText(root, "private album", 0) != null ||
+                findNodeWithText(root, "profile", 0) != null
     }
 
     private fun findByIdSuffix(
@@ -969,9 +1101,11 @@ class AutoAccessibilityService : AccessibilityService() {
         } catch (e: Exception) { }
     }
 
-    private fun findInput(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val e = findByIdSuffix(node, "entry", 0)
-        if (e != null) return e
+    private fun findInput(node: AccessibilityNodeInfo, spec: AppSpec?): AccessibilityNodeInfo? {
+        if (spec != null) {
+            val e = findAnyById(node, spec.entryIds)
+            if (e != null) return e
+        }
         val all = ArrayList<AccessibilityNodeInfo>()
         collectEditables(node, all, 0)
         if (all.isEmpty()) return null
@@ -1005,12 +1139,17 @@ class AutoAccessibilityService : AccessibilityService() {
     private fun findSendButton(
         root: AccessibilityNodeInfo,
         fieldRect: Rect,
-        dw: Int
+        dw: Int,
+        spec: AppSpec?
     ): AccessibilityNodeInfo? {
         val out = ArrayList<AccessibilityNodeInfo>()
         collectSendCandidates(root, fieldRect, dw, out, 0)
         for (c in out) {
             if (c.isClickable) return c
+        }
+        if (spec != null) {
+            val n = findAnyById(root, spec.sendIds)
+            if (n != null) return n
         }
         if (out.isEmpty()) return null
         return out[0]
@@ -1054,19 +1193,19 @@ class AutoAccessibilityService : AccessibilityService() {
 
     // ================= MESSAGE SCRAPE =================
 
-    private fun scrapeMessages(root: AccessibilityNodeInfo): List<Pair<String, Boolean>> {
+    private fun scrapeMessages(root: AccessibilityNodeInfo, spec: AppSpec?): List<Pair<String, Boolean>> {
         val out = ArrayList<Pair<String, Boolean>>()
         val dw = resources.displayMetrics.widthPixels
         val dh = resources.displayMetrics.heightPixels
         var inputTop = dh
-        val f = findInput(root)
+        val f = findInput(root, spec)
         if (f != null) {
             val fr = Rect()
             f.getBoundsInScreen(fr)
             if (!fr.isEmpty) inputTop = fr.top
         }
         if (inputTop >= dh) return emptyList()
-        collectWaMessages(root, out, dw, dh, inputTop)
+        if (spec != null) collectByIds(root, spec.msgIds, out, dw, dh, inputTop)
         if (out.isEmpty()) collectMessages(root, out, dw, dh, inputTop, 0)
         var chatName = ""
         try { chatName = readChatName(root).trim().lowercase() } catch (e: Exception) { }
@@ -1076,15 +1215,16 @@ class AutoAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun collectWaMessages(
+    private fun collectByIds(
         root: AccessibilityNodeInfo,
+        ids: List<String>,
         out: ArrayList<Pair<String, Boolean>>,
         dw: Int,
         dh: Int,
         inputTop: Int
     ) {
         val nodes = ArrayList<AccessibilityNodeInfo>()
-        collectByIdSuffix(root, "message_text", nodes, 0)
+        for (id in ids) collectByIdSuffix(root, id, nodes, 0)
         for (n in nodes) {
             val raw = n.text?.toString()
             if (raw == null) continue
@@ -1254,14 +1394,14 @@ class AutoAccessibilityService : AccessibilityService() {
         performGlobalAction(GLOBAL_ACTION_BACK)
     }
 
-    // ================= CHAT HISTORY RECORD =================
+    // ================= HISTORY RECORD =================
 
     private val recordHandler: Handler = Handler(Looper.getMainLooper())
     private val recordRunnable: Runnable = Runnable {
         try {
             val root = rootInActiveWindow
-            if (root != null && pkgOf(root) == Prefs.queuePkg(this) && isInChat(root)) {
-                val msgs = scrapeMessages(root)
+            if (root != null && pkgOf(root) == Prefs.queuePkg(this) && isInChat(root, specFor(pkgOf(root)))) {
+                val msgs = scrapeMessages(root, specFor(pkgOf(root)))
                 if (msgs.size >= 2) {
                     ReplyGenerator.recordChat(this, readChatName(root), msgs)
                 }
@@ -1279,6 +1419,7 @@ class AutoAccessibilityService : AccessibilityService() {
         if (pkg == null) return
         if (pkg != Prefs.queuePkg(this)) return
         scheduleRecord()
+        recorder?.onEvent(event)
         if (!queueActive) return
         if (sending || analyzing) return
         scheduleProcess(600)
