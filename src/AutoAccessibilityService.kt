@@ -3,8 +3,11 @@ package com.autoreply.ai
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -21,8 +24,8 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.LinearLayout
 import android.widget.TextView
+import java.util.Calendar
 import kotlin.concurrent.thread
 
 class AutoAccessibilityService : AccessibilityService() {
@@ -76,7 +79,7 @@ class AutoAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         instance = this
         recorder = MacroRecorder(this)
-        val info: AccessibilityServiceInfo = AccessibilityServiceInfo()
+        val info = AccessibilityServiceInfo()
         info.eventTypes = AccessibilityEvent.TYPES_ALL_MASK
         info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
         info.flags = AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
@@ -108,20 +111,21 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     private fun chatLocked(name: String): Boolean {
-        val t: Long = lockAt[name] ?: return false
+        val t = lockAt[name]
+        if (t == null) return false
         return System.currentTimeMillis() - t < LOCK_MS
     }
 
     private fun rememberSent(key: String, text: String) {
-        val l: MutableList<String> = ourSent.getOrPut(key) { ArrayList() }
+        val l = ourSent.getOrPut(key) { ArrayList() }
         l.add(text.trim())
         if (l.size > 40) l.removeAt(0)
     }
 
     private fun isOurOwnText(key: String, text: String): Boolean {
-        val t: String = text.trim()
+        val t = text.trim()
         if (t.isEmpty()) return true
-        val l: MutableList<String>? = ourSent[key]
+        val l = ourSent[key]
         if (l != null) {
             for (m in l) {
                 if (m.equals(t, ignoreCase = true)) return true
@@ -141,9 +145,14 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     // ===== [WA] package + viewId helpers =====
+    private fun pkgOf(n: AccessibilityNodeInfo?): String? = n?.packageName?.toString()
+
     private fun isWa(p: String?): Boolean = p == "com.whatsapp" || p == "com.whatsapp.w4b"
 
-    private fun idOf(n: AccessibilityNodeInfo?): String = n?.viewIdResourceName ?: ""
+    private fun idOf(n: AccessibilityNodeInfo?): String {
+        val v = n?.viewIdResourceName
+        return v ?: ""
+    }
 
     private fun findByIdSuffix(
         node: AccessibilityNodeInfo,
@@ -153,8 +162,9 @@ class AutoAccessibilityService : AccessibilityService() {
         if (depth > 18) return null
         if (idOf(node).endsWith("/" + suffix)) return node
         for (i in 0 until node.childCount) {
-            val c: AccessibilityNodeInfo? = node.getChild(i) ?: continue
-            val f: AccessibilityNodeInfo? = findByIdSuffix(c, suffix, depth + 1)
+            val c = node.getChild(i)
+            if (c == null) continue
+            val f = findByIdSuffix(c, suffix, depth + 1)
             if (f != null) return f
         }
         return null
@@ -169,7 +179,8 @@ class AutoAccessibilityService : AccessibilityService() {
         if (depth > 18) return
         if (idOf(node).endsWith("/" + suffix)) out.add(node)
         for (i in 0 until node.childCount) {
-            val c: AccessibilityNodeInfo? = node.getChild(i) ?: continue
+            val c = node.getChild(i)
+            if (c == null) continue
             collectByIdSuffix(c, suffix, out, depth + 1)
         }
     }
@@ -181,10 +192,11 @@ class AutoAccessibilityService : AccessibilityService() {
         depth: Int
     ) {
         if (depth > 18) return
-        val cd: String? = node.contentDescription?.toString()
+        val cd = node.contentDescription?.toString()
         if (cd != null && cd.contains(needle, ignoreCase = true)) out.add(node)
         for (i in 0 until node.childCount) {
-            val c: AccessibilityNodeInfo? = node.getChild(i) ?: continue
+            val c = node.getChild(i)
+            if (c == null) continue
             collectByCd(c, needle, out, depth + 1)
         }
     }
@@ -195,11 +207,12 @@ class AutoAccessibilityService : AccessibilityService() {
         depth: Int
     ): AccessibilityNodeInfo? {
         if (depth > 14) return null
-        val t: String? = node.text?.toString()?.trim()
-        if (t != null && t.equals(text, ignoreCase = true)) return node
+        val t = node.text?.toString()
+        if (t != null && t.trim().equals(text, ignoreCase = true)) return node
         for (i in 0 until node.childCount) {
-            val c: AccessibilityNodeInfo? = node.getChild(i) ?: continue
-            val f: AccessibilityNodeInfo? = findExactText(c, text, depth + 1)
+            val c = node.getChild(i)
+            if (c == null) continue
+            val f = findExactText(c, text, depth + 1)
             if (f != null) return f
         }
         return null
@@ -220,11 +233,11 @@ class AutoAccessibilityService : AccessibilityService() {
 
     // ============ BLOCK 2: RADIAL ARC MENU (bubble + arc buttons) ============
     private fun lighten(color: Int): Int {
-        val a = android.graphics.Color.alpha(color)
-        val r = (android.graphics.Color.red(color) * 0.65 + 255 * 0.35).toInt()
-        val g = (android.graphics.Color.green(color) * 0.65 + 255 * 0.35).toInt()
-        val b = (android.graphics.Color.blue(color) * 0.65 + 255 * 0.35).toInt()
-        return android.graphics.Color.argb(a, r, g, b)
+        val a = Color.alpha(color)
+        val r = (Color.red(color) * 0.65 + 255 * 0.35).toInt()
+        val g = (Color.green(color) * 0.65 + 255 * 0.35).toInt()
+        val b = (Color.blue(color) * 0.65 + 255 * 0.35).toInt()
+        return Color.argb(a, r, g, b)
     }
 
     private fun bgCircle(color: Int): GradientDrawable {
@@ -266,14 +279,13 @@ class AutoAccessibilityService : AccessibilityService() {
                         return true
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        val dx: Int = (event.rawX - downX).toInt()
-                        val dy: Int = (event.rawY - downY).toInt()
+                        val dx = (event.rawX - downX).toInt()
+                        val dy = (event.rawY - downY).toInt()
                         if (!moved && kotlin.math.abs(dx) < 14 && kotlin.math.abs(dy) < 14) return true
                         moved = true
                         downX = event.rawX
                         downY = event.rawY
-                        val lp: WindowManager.LayoutParams =
-                            view.rootView.layoutParams as WindowManager.LayoutParams
+                        val lp = view.rootView.layoutParams as WindowManager.LayoutParams
                         lp.x = lp.x - dx
                         lp.y = lp.y + dy
                         wm?.updateViewLayout(view.rootView, lp)
@@ -290,9 +302,10 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     private fun shiftWindow(dx: Int, dy: Int) {
-        val box = overlayView ?: return
+        val box = overlayView
+        if (box == null) return
         try {
-            val lp: WindowManager.LayoutParams = box.layoutParams as WindowManager.LayoutParams
+            val lp = box.layoutParams as WindowManager.LayoutParams
             lp.x += dx
             lp.y += dy
             wm?.updateViewLayout(box, lp)
@@ -353,9 +366,9 @@ class AutoAccessibilityService : AccessibilityService() {
             dt.text = "AutoReply"
             dt.setPadding(10, 4, 10, 4)
             dt.setOnLongClickListener {
-                val txt: String = ObserverLog.dump(this)
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                cm.setPrimaryClip(android.content.ClipData.newPlainText("logs", txt))
+                val txt = ObserverLog.dump(this)
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("logs", txt))
                 dbg("Log copied")
                 true
             }
@@ -386,9 +399,9 @@ class AutoAccessibilityService : AccessibilityService() {
             box.addView(bub, bubLp)
 
             // ---- ARC BUTTONS (reference image wali arc) ----
-            val cx: Int = BOX / 2
-            val cy: Int = BOX / 2
-            val R: Int = dp(88)
+            val cx = BOX / 2
+            val cy = BOX / 2
+            val R = dp(88)
             val BSIZE = dp(40)
 
             fun arcBtn(text: String, color: Int, angleDeg: Double, action: () -> Unit): Button {
@@ -418,7 +431,6 @@ class AutoAccessibilityService : AccessibilityService() {
             }
 
             // [FIX] window sirf utna bada jitna visible (WRAP_CONTENT)
-            // baaki puri screen normally kaam karegi
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -435,7 +447,7 @@ class AutoAccessibilityService : AccessibilityService() {
 
     private fun hideOverlay() {
         try {
-            val v: View? = overlayView
+            val v = overlayView
             if (v != null) wm?.removeView(v)
         } catch (e: Exception) { }
         overlayView = null
@@ -449,7 +461,8 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     private fun updatePauseBtn() {
-        val b = pauseBtn ?: return
+        val b = pauseBtn
+        if (b == null) return
         if (queueActive) {
             b.text = "ON"
             b.background = bgCircle(0xFF2E7D32.toInt())
@@ -460,10 +473,11 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     private fun toggleRec() {
-        val r = recorder ?: return
-        val pkg: String = Prefs.queuePkg(this)
+        val r = recorder
+        if (r == null) return
+        val pkg = Prefs.queuePkg(this)
         if (r.isRecording) {
-            val n: Int = r.stopRecording("m1")
+            val n = r.stopRecording("m1")
             dbg("Saved m1 (" + n + ")")
         } else {
             r.startRecording(pkg)
@@ -472,31 +486,33 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     private fun togglePlay() {
-        val r = recorder ?: return
+        val r = recorder
+        if (r == null) return
         if (r.isPlaying) {
             r.stopPlay()
             dbg("Stop")
             return
         }
-        val pkg: String = Prefs.queuePkg(this)
+        val pkg = Prefs.queuePkg(this)
         r.play(pkg, "m1") { ok ->
             dbg(if (ok) "Done" else "REC pehle karo")
         }
     }
 
     private fun isInChat(root: AccessibilityNodeInfo): Boolean {
-        if (isWa(root.packageName?.toString())) {
+        if (isWa(pkgOf(root))) {
             if (findByIdSuffix(root, "entry", 0) != null) return true
         }
-        val field: AccessibilityNodeInfo = findInput(root) ?: return false
+        val field = findInput(root)
+        if (field == null) return false
         val r = Rect()
         field.getBoundsInScreen(r)
-        val dh: Int = resources.displayMetrics.heightPixels
+        val dh = resources.displayMetrics.heightPixels
         return r.top > dh * 0.55
     }
 
     private fun isOnList(root: AccessibilityNodeInfo): Boolean {
-        if (isWa(root.packageName?.toString())) {
+        if (isWa(pkgOf(root))) {
             if (findByIdSuffix(root, "conversations_row_contact_name", 0) != null) return true
             if (findNodeWithText(root, "search or start new chat", 0) != null) return true
             if (findNodeWithText(root, "new chat", 0) != null) return true
@@ -507,7 +523,7 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     private fun isProfile(root: AccessibilityNodeInfo): Boolean {
-        if (isWa(root.packageName?.toString())) {
+        if (isWa(pkgOf(root))) {
             if (findByIdSuffix(root, "entry", 0) != null) return false
             return findNodeWithText(root, "contact info", 0) != null ||
                     findNodeWithText(root, "group info", 0) != null
@@ -518,13 +534,12 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     // ============ BLOCK 3: BRAIN (QUEUE <-> NAQSH) ============
-    private val heartbeatRunnable: Runnable = object : Runnable {
-        override fun run() {
-            if (queueActive) {
-                process()
-                qHandler.postDelayed(this, Prefs.queueIntervalMs(this@AutoAccessibilityService))
-            }
-        }
+    private val heartbeatRunnable: Runnable = Runnable { heartbeatTick() }
+
+    private fun heartbeatTick() {
+        if (!queueActive) return
+        process()
+        qHandler.postDelayed(heartbeatRunnable, Prefs.queueIntervalMs(this))
     }
 
     private fun scheduleProcess(delayMs: Long) {
@@ -538,10 +553,10 @@ class AutoAccessibilityService : AccessibilityService() {
         if (!queueActive) return
         if (!Prefs.masterEnabled(this)) return
         if (sending || analyzing) return
-        val pkg: String = Prefs.queuePkg(this)
-        val root: AccessibilityNodeInfo? = rootInActiveWindow
+        val pkg = Prefs.queuePkg(this)
+        val root = rootInActiveWindow
         if (root == null) return
-        val currentPkg: String? = root.packageName?.toString()
+        val currentPkg = pkgOf(root)
         if (currentPkg != null && currentPkg != pkg && currentPkg != packageName) {
             wrongPkgCount++
             if (wrongPkgCount >= 3) {
@@ -559,11 +574,10 @@ class AutoAccessibilityService : AccessibilityService() {
             return
         }
 
-        val leaveDialog: AccessibilityNodeInfo? =
-            findNodeWithText(root, "are you sure to leave", 0)
+        val leaveDialog = findNodeWithText(root, "are you sure to leave", 0)
         if (leaveDialog != null) {
             dbg("Dialog: Cancel")
-            val cancelBtn: AccessibilityNodeInfo? = findNodeWithText(root, "cancel", 0)
+            val cancelBtn = findNodeWithText(root, "cancel", 0)
             if (cancelBtn != null) {
                 cancelBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             }
@@ -586,13 +600,19 @@ class AutoAccessibilityService : AccessibilityService() {
 
         if (isProfile(root)) {
             profileBackCount++
-            val wa: Boolean = isWa(pkg)
-            val chatBtn: AccessibilityNodeInfo? =
-                if (wa) (findExactText(root, "Message", 0) ?: findExactText(root, "Chat", 0))
-                else findNodeWithText(root, "chat", 0)
+            val wa = isWa(pkg)
+            val chatBtn = if (wa) {
+                findExactText(root, "Message", 0) ?: findExactText(root, "Chat", 0)
+            } else {
+                findNodeWithText(root, "chat", 0)
+            }
             if (chatBtn != null) {
                 dbg("Profile -> chat")
-                if (wa) clickUp(chatBtn) else chatBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                if (wa) {
+                    clickUp(chatBtn)
+                } else {
+                    chatBtn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }
                 expectingChat = true
                 return
             }
@@ -606,11 +626,9 @@ class AutoAccessibilityService : AccessibilityService() {
         }
 
         if (isOnList(root)) {
-            val work2: List<WorkRow> = findWorkRows(root)
-            val badgeSet: HashSet<String> =
-                work2.filter { it.isBadge }.map { it.name }.toHashSet()
-            val fresh2: List<WorkRow> =
-                work2.filter { badgeSet.contains(it.name) || !chatLocked(it.name) }
+            val work2 = findWorkRows(root)
+            val badgeSet = work2.filter { it.isBadge }.map { it.name }.toHashSet()
+            val fresh2 = work2.filter { badgeSet.contains(it.name) || !chatLocked(it.name) }
             if (fresh2.isNotEmpty()) {
                 idleSince = 0L
                 openRow(fresh2[0])
@@ -618,8 +636,7 @@ class AutoAccessibilityService : AccessibilityService() {
             }
             if (observeMode) return
             if (idleSince == 0L) idleSince = System.currentTimeMillis()
-            val leftSec: Long =
-                (OBSERVE_IDLE_MS - (System.currentTimeMillis() - idleSince)) / 1000L
+            val leftSec = (OBSERVE_IDLE_MS - (System.currentTimeMillis() - idleSince)) / 1000L
             if (leftSec <= 0L) {
                 idleSince = 0L
                 startObserve()
@@ -643,10 +660,9 @@ class AutoAccessibilityService : AccessibilityService() {
         idleSince = 0L
         ourLastCount = 0
         qHandler.removeCallbacksAndMessages(null)
-        val pm: PowerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-        try { wakeLock?.release() } catch (_: Exception) { }
-        val wl: PowerManager.WakeLock =
-            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "autoreply:queue")
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        try { wakeLock?.release() } catch (e: Exception) { }
+        val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "autoreply:queue")
         wl.acquire(60 * 60 * 1000L)
         wakeLock = wl
         showOverlay()
@@ -666,10 +682,11 @@ class AutoAccessibilityService : AccessibilityService() {
         observeMode = false
         idleSince = 0L
         recorder?.stopPlay()
-        recorder?.let { if (it.isRecording) it.stopRecording("m1") }
+        val rec = recorder
+        if (rec != null && rec.isRecording) rec.stopRecording("m1")
         qHandler.removeCallbacksAndMessages(null)
         handler.removeCallbacksAndMessages(null)
-        try { wakeLock?.release() } catch (_: Exception) { }
+        try { wakeLock?.release() } catch (e: Exception) { }
         wakeLock = null
         updatePauseBtn()
         dbg("OFF")
@@ -689,7 +706,7 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     private fun clickRowTextArea(row: AccessibilityNodeInfo, name: String) {
-        if (isWa(row.packageName?.toString())) {
+        if (isWa(pkgOf(row))) {
             val rr = Rect()
             row.getBoundsInScreen(rr)
             if (!rr.isEmpty) {
@@ -698,7 +715,7 @@ class AutoAccessibilityService : AccessibilityService() {
                 return
             }
         }
-        val nameNode: AccessibilityNodeInfo? = findLeafWithText(row, name, 0)
+        val nameNode = findLeafWithText(row, name, 0)
         var target: AccessibilityNodeInfo? = nameNode
         var steps = 0
         while (target != null && !target.isClickable && steps < 6) {
@@ -723,7 +740,8 @@ class AutoAccessibilityService : AccessibilityService() {
 
     // ---- NAQSH auto-play ----
     private fun startObserve() {
-        val r = recorder ?: return
+        val r = recorder
+        if (r == null) return
         if (r.isPlaying) return
         observeMode = true
         dbg("OBSERVE on")
@@ -739,7 +757,7 @@ class AutoAccessibilityService : AccessibilityService() {
         if (!queueActive) return false
         val root = rootInActiveWindow
         if (root != null) {
-            if (root.packageName?.toString() != Prefs.queuePkg(this)) return false
+            if (pkgOf(root) != Prefs.queuePkg(this)) return false
             checkPendingDuringObserve(root)
             if (recorder?.isPlaying != true) return false
         }
@@ -750,11 +768,9 @@ class AutoAccessibilityService : AccessibilityService() {
         if (!queueActive) return
         if (recorder?.isPlaying != true) return
         if (!isOnList(root)) return
-        val work: List<WorkRow> = findWorkRows(root)
-        val badgeSet: HashSet<String> =
-            work.filter { it.isBadge }.map { it.name }.toHashSet()
-        val fresh: List<WorkRow> =
-            work.filter { badgeSet.contains(it.name) || !chatLocked(it.name) }
+        val work = findWorkRows(root)
+        val badgeSet = work.filter { it.isBadge }.map { it.name }.toHashSet()
+        val fresh = work.filter { badgeSet.contains(it.name) || !chatLocked(it.name) }
         if (fresh.isNotEmpty()) {
             recorder?.stopPlay()
             observeMode = false
@@ -772,15 +788,18 @@ class AutoAccessibilityService : AccessibilityService() {
             scheduleProcess(1200)
             return
         }
-        val key: String = lastSender
-        val msgs: List<Pair<String, Boolean>> = scrapeMessages(root)
+        val key = lastSender
+        val msgs = scrapeMessages(root)
         ObserverLog.log(this, "CHAT " + key + " msgs=" + msgs.size +
             " last=" + (msgs.lastOrNull()?.first ?: "-").take(20))
 
         // [SIMPLE RULE] red dot wali chat khuli = unka msg aaya hai
         // -> sirf usi ka jawab do. Unka msg nahi = seedha back, kuch mat bhejo.
-        val lastTheirs: Pair<String, Boolean>? = msgs.lastOrNull {
-            !it.second && !isOurOwnText(key, it.first)
+        var lastTheirs: Pair<String, Boolean>? = null
+        for (m in msgs) {
+            if (m.second) continue
+            if (isOurOwnText(key, m.first)) continue
+            lastTheirs = m
         }
 
         if (sentInChat >= MAX_SENDS) {
@@ -812,13 +831,14 @@ class AutoAccessibilityService : AccessibilityService() {
     // Red dot chat mein msg na mile -> pehla msg hum bhejenge (skip nahi)
     private fun greetFirst(key: String) {
         val sp = getSharedPreferences("intro_flags", Context.MODE_PRIVATE)
-        val done: Boolean = sp.getBoolean("i_" + key.lowercase(), false)
-        val text: String = if (!done) {
+        val done = sp.getBoolean("i_" + key.lowercase(), false)
+        val text: String
+        if (!done) {
             sp.edit().putBoolean("i_" + key.lowercase(), true).apply()
-            "aur batao, kaise ho?"
+            text = "aur batao, kaise ho?"
         } else {
-            val b: List<String> = listOf("hii", "hello ji", "heyy", "hi", "namaste ji", "hii yrr")
-            b[(Math.random() * b.size).toInt()]
+            val b = listOf("hii", "hello ji", "heyy", "hi", "namaste ji", "hii yrr")
+            text = b[(Math.random() * b.size).toInt()]
         }
         markAnalyzed(key)
         dbg("Greet: " + text)
@@ -827,15 +847,23 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     private fun handleTheirMessage(msgs: List<Pair<String, Boolean>>, sender: String) {
-        val recent: List<Pair<String, Boolean>> = msgs.takeLast(8)
-        val contextLines: List<String> = recent.map {
+        val recent = msgs.takeLast(8)
+        val contextLines = recent.map {
             if (it.second) "You: " + it.first else "Them: " + it.first
         }
-        val newMsg: String = (msgs.lastOrNull { !it.second } ?: msgs.last()).first
+        var lastTheirs = msgs.lastOrNull()
+        for (m in msgs) {
+            if (!m.second) lastTheirs = m
+        }
+        val newMsg: String
+        if (lastTheirs != null) newMsg = lastTheirs.first else return
         thread {
-            val reply: String? = try {
-                ReplyGenerator.generate(this, sender, contextLines, newMsg)
-            } catch (e: Exception) { null }
+            var reply: String? = null
+            try {
+                reply = ReplyGenerator.generate(this, sender, contextLines, newMsg)
+            } catch (e: Exception) {
+                reply = null
+            }
             analyzing = false
             if (reply.isNullOrBlank()) {
                 dbg("No reply -> next")
@@ -852,11 +880,11 @@ class AutoAccessibilityService : AccessibilityService() {
 
     private fun scrapeMessages(root: AccessibilityNodeInfo): List<Pair<String, Boolean>> {
         val out = ArrayList<Pair<String, Boolean>>()
-        val dw: Int = resources.displayMetrics.widthPixels
-        val dh: Int = resources.displayMetrics.heightPixels
-        var inputTop: Int = dh
+        val dw = resources.displayMetrics.widthPixels
+        val dh = resources.displayMetrics.heightPixels
+        var inputTop = dh
         try {
-            val f: AccessibilityNodeInfo? = findInput(root)
+            val f = findInput(root)
             if (f != null) {
                 val fr = Rect()
                 f.getBoundsInScreen(fr)
@@ -864,15 +892,16 @@ class AutoAccessibilityService : AccessibilityService() {
             }
         } catch (e: Exception) { }
         if (inputTop >= dh) return emptyList()
-        if (isWa(root.packageName?.toString())) {
+        if (isWa(pkgOf(root))) {
             collectWaMessages(root, out, dw, dh, inputTop)
         }
         if (out.isEmpty()) {
             collectMessages(root, out, dw, dh, inputTop, 0)
         }
-        val chatName: String = try { readChatName(root).trim().lowercase() } catch (e: Exception) { "" }
+        var chatName = ""
+        try { chatName = readChatName(root).trim().lowercase() } catch (e: Exception) { }
         return out.takeLast(12).filter { m ->
-            val t: String = m.first.trim().lowercase()
+            val t = m.first.trim().lowercase()
             t.isNotEmpty() && t != chatName
         }
     }
@@ -888,22 +917,26 @@ class AutoAccessibilityService : AccessibilityService() {
         val nodes = ArrayList<AccessibilityNodeInfo>()
         collectByIdSuffix(root, "message_text", nodes, 0)
         for (n in nodes) {
-            val t: String? = n.text?.toString()?.trim()
-            if (t == null || t.isEmpty() || looksLikeMeta(t)) continue
+            val raw = n.text?.toString()
+            if (raw == null) continue
+            val txt = raw.trim()
+            if (txt.isEmpty()) continue
+            if (looksLikeMeta(txt)) continue
             val r = Rect()
             n.getBoundsInScreen(r)
             if (r.isEmpty) continue
             if ((r.top + r.bottom) / 2 <= dh * 0.30) continue
             if (r.bottom > inputTop) continue
             // jis taraf ka gap chhota hai, usi ki bubble hai
-            out.add(Pair(t, (dw - r.right) < r.left))
+            val ours = (dw - r.right) < r.left
+            out.add(Pair(txt, ours))
         }
     }
 
     private fun hasTextChild(node: AccessibilityNodeInfo): Boolean {
         for (i in 0 until node.childCount) {
-            val c: AccessibilityNodeInfo? = node.getChild(i)
-            val ct: String? = c?.text?.toString()
+            val c = node.getChild(i)
+            val ct = c?.text?.toString()
             if (ct != null && ct.isNotEmpty()) return true
         }
         return false
@@ -919,22 +952,25 @@ class AutoAccessibilityService : AccessibilityService() {
     ) {
         if (depth > 16) return
         if (!node.isEditable) {
-            val t: String? = node.text?.toString()?.trim()
-            if (t != null && t.isNotEmpty() && !hasTextChild(node)) {
-                val r = Rect()
-                node.getBoundsInScreen(r)
-                if (!r.isEmpty) {
-                    val cy: Int = (r.top + r.bottom) / 2
-                    val cx: Int = (r.left + r.right) / 2
-                    val tooCloseToInput: Boolean = r.bottom > inputTop - dp(64)
-                    if (cy > dh * 0.33 && !tooCloseToInput && !looksLikeMeta(t)) {
-                        out.add(Pair(t, cx > dw / 2))
+            val raw = node.text?.toString()
+            if (raw != null) {
+                val t = raw.trim()
+                if (t.isNotEmpty() && !hasTextChild(node)) {
+                    val r = Rect()
+                    node.getBoundsInScreen(r)
+                    if (!r.isEmpty) {
+                        val cy = (r.top + r.bottom) / 2
+                        val cx = (r.left + r.right) / 2
+                        val tooCloseToInput = r.bottom > inputTop - dp(64)
+                        if (cy > dh * 0.33 && !tooCloseToInput && !looksLikeMeta(t)) {
+                            out.add(Pair(t, cx > dw / 2))
+                        }
                     }
                 }
             }
         }
         for (i in 0 until node.childCount) {
-            val c: AccessibilityNodeInfo? = node.getChild(i)
+            val c = node.getChild(i)
             if (c != null) collectMessages(c, out, dw, dh, inputTop, depth + 1)
         }
     }
@@ -942,7 +978,7 @@ class AutoAccessibilityService : AccessibilityService() {
     private fun looksLikeMeta(t: String): Boolean {
         if (t.length <= 1) return true
         if (Regex("^.{2,22}: .+").containsMatchIn(t)) return true
-        val low: String = t.lowercase()
+        val low = t.lowercase()
         if (t.matches(Regex("^\\d{1,3}$"))) return true
         if (low.matches(Regex("^vip\\d*$"))) return true
         if (t.matches(Regex("^\\d{1,2}:\\d{2}.*"))) return true
@@ -1010,19 +1046,19 @@ class AutoAccessibilityService : AccessibilityService() {
 
     private fun collectLeafTexts(node: AccessibilityNodeInfo, out: MutableList<String>, depth: Int) {
         if (depth > 9) return
-        val t: String? = node.text?.toString()?.trim()
-        if (t != null && t.isNotEmpty() && node.childCount == 0) {
-            out.add(t)
+        val t = node.text?.toString()
+        if (t != null && t.trim().isNotEmpty() && node.childCount == 0) {
+            out.add(t.trim())
         }
         for (i in 0 until node.childCount) {
-            val c: AccessibilityNodeInfo? = node.getChild(i)
+            val c = node.getChild(i)
             if (c != null) collectLeafTexts(c, out, depth + 1)
         }
     }
 
     private fun readChatName(root: AccessibilityNodeInfo): String {
         try {
-            val dh: Int = resources.displayMetrics.heightPixels
+            val dh = resources.displayMetrics.heightPixels
             val texts = ArrayList<String>()
             collectHeaderTexts(root, texts, dh, 0)
             for (x in texts) {
@@ -1045,17 +1081,17 @@ class AutoAccessibilityService : AccessibilityService() {
         depth: Int
     ) {
         if (depth > 10) return
-        val t: String? = node.text?.toString()?.trim()
-        if (t != null && t.isNotEmpty() && node.childCount == 0) {
+        val t = node.text?.toString()
+        if (t != null && t.trim().isNotEmpty() && node.childCount == 0) {
             val r = Rect()
             node.getBoundsInScreen(r)
-            val cy: Int = (r.top + r.bottom) / 2
+            val cy = (r.top + r.bottom) / 2
             if (cy > dh * 0.04 && cy < dh * 0.16) {
-                out.add(t)
+                out.add(t.trim())
             }
         }
         for (i in 0 until node.childCount) {
-            val c: AccessibilityNodeInfo? = node.getChild(i)
+            val c = node.getChild(i)
             if (c != null) collectHeaderTexts(c, out, dh, depth + 1)
         }
     }
@@ -1063,14 +1099,16 @@ class AutoAccessibilityService : AccessibilityService() {
     private val recordHandler: Handler = Handler(Looper.getMainLooper())
     private val recordRunnable: Runnable = Runnable {
         try {
-            val root: AccessibilityNodeInfo = rootInActiveWindow ?: return@Runnable
-            val pkg: String? = root.packageName?.toString()
-            if (pkg != Prefs.queuePkg(this)) return@Runnable
-            if (!isInChat(root)) return@Runnable
-            val msgs: List<Pair<String, Boolean>> = scrapeMessages(root)
-            if (msgs.size >= 2) {
-                val name: String = readChatName(root)
-                ReplyGenerator.recordChat(this, name, msgs)
+            val root = rootInActiveWindow
+            if (root != null) {
+                val pkg = pkgOf(root)
+                if (pkg == Prefs.queuePkg(this) && isInChat(root)) {
+                    val msgs = scrapeMessages(root)
+                    if (msgs.size >= 2) {
+                        val name = readChatName(root)
+                        ReplyGenerator.recordChat(this, name, msgs)
+                    }
+                }
             }
         } catch (e: Exception) { }
     }
@@ -1091,15 +1129,16 @@ class AutoAccessibilityService : AccessibilityService() {
         lockAt[lastSender] = System.currentTimeMillis()
         sending = true
         pendingReply = reply
-        val root: AccessibilityNodeInfo? = rootInActiveWindow
-        val p: String? = root?.packageName?.toString()
-        if (isWa(p)) {
-            val f: AccessibilityNodeInfo? = if (root == null) null else findInput(root)
-            if (f != null) {
-                val fr = Rect()
-                f.getBoundsInScreen(fr)
-                if (!fr.isEmpty) {
-                    tap(((fr.left + fr.right) / 2).toFloat(), ((fr.top + fr.bottom) / 2).toFloat())
+        val root = rootInActiveWindow
+        if (isWa(pkgOf(root))) {
+            if (root != null) {
+                val f = findInput(root)
+                if (f != null) {
+                    val fr = Rect()
+                    f.getBoundsInScreen(fr)
+                    if (!fr.isEmpty) {
+                        tap(((fr.left + fr.right) / 2).toFloat(), ((fr.top + fr.bottom) / 2).toFloat())
+                    }
                 }
             }
             handler.postDelayed({ doSetText() }, 450)
@@ -1110,8 +1149,9 @@ class AutoAccessibilityService : AccessibilityService() {
 
     private fun doSetText() {
         if (!queueActive) { sending = false; return }
-        val root: AccessibilityNodeInfo? = rootInActiveWindow
-        val field: AccessibilityNodeInfo? = if (root == null) null else findInput(root)
+        val root = rootInActiveWindow
+        var field: AccessibilityNodeInfo? = null
+        if (root != null) field = findInput(root)
         if (field == null) {
             handler.postDelayed({ doSetText() }, 600)
             return
@@ -1125,9 +1165,10 @@ class AutoAccessibilityService : AccessibilityService() {
         field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         handler.postDelayed({
             if (!queueActive) { sending = false; return@postDelayed }
-            val root2: AccessibilityNodeInfo? = rootInActiveWindow
-            val field2: AccessibilityNodeInfo? = if (root2 == null) null else findInput(root2)
-            val txt: String = field2?.text?.toString() ?: ""
+            val root2 = rootInActiveWindow
+            var field2: AccessibilityNodeInfo? = null
+            if (root2 != null) field2 = findInput(root2)
+            val txt = field2?.text?.toString() ?: ""
             if (txt.contains(pendingReply)) {
                 sendFlow()
             } else {
@@ -1141,8 +1182,8 @@ class AutoAccessibilityService : AccessibilityService() {
         fieldRect: Rect,
         dw: Int
     ): AccessibilityNodeInfo? {
-        if (isWa(root.packageName?.toString())) {
-            val s: AccessibilityNodeInfo? = findByIdSuffix(root, "send", 0)
+        if (isWa(pkgOf(root))) {
+            val s = findByIdSuffix(root, "send", 0)
             if (s != null) return s
         }
         val out = ArrayList<AccessibilityNodeInfo>()
@@ -1150,7 +1191,8 @@ class AutoAccessibilityService : AccessibilityService() {
         for (c in out) {
             if (c.isClickable) return c
         }
-        return out.firstOrNull()
+        if (out.isEmpty()) return null
+        return out[0]
     }
 
     private fun collectSendCandidates(
@@ -1161,11 +1203,15 @@ class AutoAccessibilityService : AccessibilityService() {
         depth: Int
     ) {
         if (depth > 14) return
-        val cd: String? = node.contentDescription?.toString()?.lowercase()
-        val txt: String? = node.text?.toString()?.lowercase()
-        val label: String? = cd ?: txt
-        val id: String = idOf(node)
-        if ((label != null && label.contains("send")) || id.endsWith("/send")) {
+        val cd = node.contentDescription?.toString()
+        val txt = node.text?.toString()
+        var label = cd
+        if (label == null) label = txt
+        val id = idOf(node)
+        var matched = false
+        if (label != null && label.lowercase().contains("send")) matched = true
+        if (id.endsWith("/send")) matched = true
+        if (matched) {
             out.add(node)
         } else {
             val r = Rect()
@@ -1183,15 +1229,16 @@ class AutoAccessibilityService : AccessibilityService() {
             }
         }
         for (i in 0 until node.childCount) {
-            val c: AccessibilityNodeInfo? = node.getChild(i)
+            val c = node.getChild(i)
             if (c != null) collectSendCandidates(c, fieldRect, dw, out, depth + 1)
         }
     }
 
     private fun sendFlow() {
         if (!queueActive) { sending = false; return }
-        val root: AccessibilityNodeInfo? = rootInActiveWindow
-        val field: AccessibilityNodeInfo? = if (root == null) null else findInput(root)
+        val root = rootInActiveWindow
+        var field: AccessibilityNodeInfo? = null
+        if (root != null) field = findInput(root)
         if (root == null || field == null) {
             handler.postDelayed({ sendFlow() }, 700)
             return
@@ -1202,10 +1249,10 @@ class AutoAccessibilityService : AccessibilityService() {
             handler.postDelayed({ sendFlow() }, 700)
             return
         }
-        val dw: Int = resources.displayMetrics.widthPixels
-        val btn: AccessibilityNodeInfo? = findSendNodeInRow(root, fr, dw)
-        var sx: Float = dw * 0.885f
-        var sy: Float = ((fr.top + fr.bottom) / 2).toFloat()
+        val dw = resources.displayMetrics.widthPixels
+        val btn = findSendNodeInRow(root, fr, dw)
+        var sx = dw * 0.885f
+        var sy = ((fr.top + fr.bottom) / 2).toFloat()
         if (btn != null) {
             val br = Rect()
             btn.getBoundsInScreen(br)
@@ -1213,8 +1260,6 @@ class AutoAccessibilityService : AccessibilityService() {
                 sx = ((br.left + br.right) / 2).toFloat()
                 sy = ((br.top + br.bottom) / 2).toFloat()
             }
-        }
-        if (btn != null) {
             dbg("SEND click")
             btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         } else {
@@ -1223,13 +1268,14 @@ class AutoAccessibilityService : AccessibilityService() {
         }
         handler.postDelayed({
             if (!queueActive) { sending = false; return@postDelayed }
-            val root2: AccessibilityNodeInfo? = rootInActiveWindow
-            val field2: AccessibilityNodeInfo? = if (root2 == null) null else findInput(root2)
+            val root2 = rootInActiveWindow
+            var field2: AccessibilityNodeInfo? = null
+            if (root2 != null) field2 = findInput(root2)
             if (field2 == null) {
                 handler.postDelayed({ sendFlow() }, 700)
                 return@postDelayed
             }
-            val txt: String = (field2.text?.toString() ?: "").trim()
+            val txt = (field2.text?.toString() ?: "").trim()
             if (txt.isEmpty() || txt.equals("say something", ignoreCase = true)) {
                 dbg("SENT!")
                 onSent()
@@ -1244,7 +1290,8 @@ class AutoAccessibilityService : AccessibilityService() {
         handler.postDelayed({
             if (!queueActive) return@postDelayed
             try {
-                val root: AccessibilityNodeInfo = rootInActiveWindow ?: run {
+                val root = rootInActiveWindow
+                if (root == null) {
                     goNextOrBack()
                     return@postDelayed
                 }
@@ -1256,8 +1303,8 @@ class AutoAccessibilityService : AccessibilityService() {
                     goNextOrBack()
                     return@postDelayed
                 }
-                val msgs: List<Pair<String, Boolean>> = scrapeMessages(root)
-                val last: Pair<String, Boolean>? = msgs.lastOrNull()
+                val msgs = scrapeMessages(root)
+                val last = msgs.lastOrNull()
                 if (last != null && !last.second &&
                     !isOurOwnText(lastSender, last.first) &&
                     !looksLikeMeta(last.first)) {
@@ -1274,9 +1321,9 @@ class AutoAccessibilityService : AccessibilityService() {
 
     private fun goNextOrBack() {
         if (!queueActive) return
-        val root: AccessibilityNodeInfo? = rootInActiveWindow
+        val root = rootInActiveWindow
         if (root != null) {
-            val node: AccessibilityNodeInfo? = findNodeWithText(root, "next unread", 0)
+            val node = findNodeWithText(root, "next unread", 0)
             if (node != null) {
                 var target: AccessibilityNodeInfo? = node
                 var steps = 0
@@ -1319,12 +1366,12 @@ class AutoAccessibilityService : AccessibilityService() {
         depth: Int
     ): AccessibilityNodeInfo? {
         if (depth > 12) return null
-        val t: String? = node.text?.toString()
+        val t = node.text?.toString()
         if (t != null && t.trim() == text && node.childCount == 0) return node
         for (i in 0 until node.childCount) {
-            val c: AccessibilityNodeInfo? = node.getChild(i)
+            val c = node.getChild(i)
             if (c != null) {
-                val f: AccessibilityNodeInfo? = findLeafWithText(c, text, depth + 1)
+                val f = findLeafWithText(c, text, depth + 1)
                 if (f != null) return f
             }
         }
@@ -1337,14 +1384,14 @@ class AutoAccessibilityService : AccessibilityService() {
         depth: Int
     ): AccessibilityNodeInfo? {
         if (depth > 14) return null
-        val t: String? = node.text?.toString()
+        val t = node.text?.toString()
         if (t != null && t.contains(text, ignoreCase = true)) return node
-        val cd: String? = node.contentDescription?.toString()
+        val cd = node.contentDescription?.toString()
         if (cd != null && cd.contains(text, ignoreCase = true)) return node
         for (i in 0 until node.childCount) {
-            val c: AccessibilityNodeInfo? = node.getChild(i)
+            val c = node.getChild(i)
             if (c != null) {
-                val f: AccessibilityNodeInfo? = findNodeWithText(c, text, depth + 1)
+                val f = findNodeWithText(c, text, depth + 1)
                 if (f != null) return f
             }
         }
@@ -1359,8 +1406,8 @@ class AutoAccessibilityService : AccessibilityService() {
     )
 
     private fun findWorkRows(root: AccessibilityNodeInfo): List<WorkRow> {
-        if (isWa(root.packageName?.toString())) return findWaRows(root)
-        val dw: Int = resources.displayMetrics.widthPixels
+        if (isWa(pkgOf(root))) return findWaRows(root)
+        val dw = resources.displayMetrics.widthPixels
         val found = ArrayList<WorkRow>()
         findSignalsIn(root, dw, found, 0)
         found.sortBy { it.top }
@@ -1377,16 +1424,18 @@ class AutoAccessibilityService : AccessibilityService() {
 
     // [WA] unread row = badge id ya cd "unread". Text regex nahi.
     private fun findWaRows(root: AccessibilityNodeInfo): List<WorkRow> {
-        val dw: Int = resources.displayMetrics.widthPixels
+        val dw = resources.displayMetrics.widthPixels
         val out = ArrayList<WorkRow>()
         val seen = HashSet<String>()
         val seeds = ArrayList<AccessibilityNodeInfo>()
         collectByIdSuffix(root, "conversations_row_message_count", seeds, 0)
         collectByCd(root, "unread", seeds, 0)
         for (s in seeds) {
-            val row: AccessibilityNodeInfo = findRowContainer(s, dw, 0) ?: continue
-            val name: String = waRowName(row, s) ?: continue
-            if (name.isEmpty() || isSystemRow(name)) continue
+            val row = findRowContainer(s, dw, 0)
+            if (row == null) continue
+            val name = waRowName(row, s)
+            if (name == null || name.isEmpty()) continue
+            if (isSystemRow(name)) continue
             if (!seen.add(name)) continue
             val r = Rect()
             row.getBoundsInScreen(r)
@@ -1398,17 +1447,19 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     private fun waRowName(row: AccessibilityNodeInfo, seed: AccessibilityNodeInfo): String? {
-        val n: AccessibilityNodeInfo? = findByIdSuffix(row, "conversations_row_contact_name", 0)
-        val t: String? = n?.text?.toString()?.trim()
-        if (t != null && t.isNotEmpty()) return t
-        val cd: String? = row.contentDescription?.toString()
+        val n = findByIdSuffix(row, "conversations_row_contact_name", 0)
+        if (n != null) {
+            val t = n.text?.toString()
+            if (t != null && t.trim().isNotEmpty()) return t.trim()
+        }
+        val cd = row.contentDescription?.toString()
         if (cd != null && cd.contains(",")) {
-            val head: String = cd.substringBefore(",").trim()
+            val head = cd.substringBefore(",").trim()
             if (head.isNotEmpty() && head.length <= 40) return head
         }
-        val cd2: String? = seed.contentDescription?.toString()
+        val cd2 = seed.contentDescription?.toString()
         if (cd2 != null && cd2.contains(",")) {
-            val head2: String = cd2.substringBefore(",").trim()
+            val head2 = cd2.substringBefore(",").trim()
             if (head2.isNotEmpty() && head2.length <= 40) return head2
         }
         return null
@@ -1422,23 +1473,26 @@ class AutoAccessibilityService : AccessibilityService() {
     ) {
         if (depth > 18) return
         if (node.childCount == 0) {
-            val t: String? = node.text?.toString()?.trim()
-            val cd: String? = node.contentDescription?.toString()?.trim()
-            val s: String = if (t != null && t.isNotEmpty()) t
-                            else if (cd != null && cd.isNotEmpty()) cd
-                            else ""
+            val t = node.text?.toString()
+            val cd = node.contentDescription?.toString()
+            var s = ""
+            if (t != null && t.trim().isNotEmpty()) {
+                s = t.trim()
+            } else if (cd != null && cd.trim().isNotEmpty()) {
+                s = cd.trim()
+            }
             if (s.isNotEmpty()) {
                 // [RULE] sirf RED DOT (badge) wali row khule. Time se nahi.
-                val isBadge: Boolean = s.matches(Regex("^\\d{1,2}$"))
+                val isBadge = s.matches(Regex("^\\d{1,2}$"))
                 if (isBadge) {
                     val r = Rect()
                     node.getBoundsInScreen(r)
                     if (((r.left + r.right) / 2) > dw * 0.60) {
-                        val row: AccessibilityNodeInfo? = findRowContainer(node, dw, 0)
+                        val row = findRowContainer(node, dw, 0)
                         if (row != null) {
                             val texts = ArrayList<String>()
                             collectLeafTexts(row, texts, 0)
-                            var name: String = "friend"
+                            var name = "friend"
                             for (x in texts) {
                                 if (x.length in 2..30 &&
                                     !x.contains(":") &&
@@ -1460,20 +1514,20 @@ class AutoAccessibilityService : AccessibilityService() {
             }
         }
         for (i in 0 until node.childCount) {
-            val c: AccessibilityNodeInfo? = node.getChild(i)
+            val c = node.getChild(i)
             if (c != null) findSignalsIn(c, dw, out, depth + 1)
         }
     }
 
     private fun isNow(timeStr: String): Boolean {
         try {
-            val parts: List<String> = timeStr.split(":")
-            val h: Int = parts[0].toInt()
-            val m: Int = parts[1].toInt()
-            val cal: java.util.Calendar = java.util.Calendar.getInstance()
-            val nowH: Int = cal.get(java.util.Calendar.HOUR_OF_DAY)
-            val nowM: Int = cal.get(java.util.Calendar.MINUTE)
-            val diff: Int = kotlin.math.abs((h * 60 + m) - (nowH * 60 + nowM))
+            val parts = timeStr.split(":")
+            val h = parts[0].toInt()
+            val m = parts[1].toInt()
+            val cal = Calendar.getInstance()
+            val nowH = cal.get(Calendar.HOUR_OF_DAY)
+            val nowM = cal.get(Calendar.MINUTE)
+            val diff = kotlin.math.abs((h * 60 + m) - (nowH * 60 + nowM))
             return diff <= 2
         } catch (e: Exception) {
             return false
@@ -1486,7 +1540,7 @@ class AutoAccessibilityService : AccessibilityService() {
         depth: Int
     ): AccessibilityNodeInfo? {
         if (depth > 8) return null
-        val p: AccessibilityNodeInfo? = node.parent
+        val p = node.parent
         if (p == null) return node
         val r = Rect()
         p.getBoundsInScreen(r)
@@ -1498,7 +1552,7 @@ class AutoAccessibilityService : AccessibilityService() {
         try {
             val p = Path()
             p.moveTo(x, y)
-            val g: GestureDescription = GestureDescription.Builder()
+            val g = GestureDescription.Builder()
                 .addStroke(GestureDescription.StrokeDescription(p, 0, 80))
                 .build()
             dispatchGesture(g, null, null)
@@ -1506,16 +1560,16 @@ class AutoAccessibilityService : AccessibilityService() {
     }
 
     private fun findInput(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        if (isWa(node.packageName?.toString())) {
-            val e: AccessibilityNodeInfo? = findByIdSuffix(node, "entry", 0)
+        if (isWa(pkgOf(node))) {
+            val e = findByIdSuffix(node, "entry", 0)
             if (e != null) return e
         }
         val all = ArrayList<AccessibilityNodeInfo>()
         collectEditables(node, all, 0)
         if (all.isEmpty()) return null
         // sabse neeche wala input (search box upar hota hai, chat input neeche)
-        var best: AccessibilityNodeInfo = all[0]
-        var bestTop: Int = Int.MIN_VALUE
+        var best = all[0]
+        var bestTop = Int.MIN_VALUE
         for (n in all) {
             val r = Rect()
             n.getBoundsInScreen(r)
@@ -1535,13 +1589,15 @@ class AutoAccessibilityService : AccessibilityService() {
         if (depth > 16) return
         if (node.isEditable) out.add(node)
         for (i in 0 until node.childCount) {
-            val c: AccessibilityNodeInfo? = node.getChild(i) ?: continue
+            val c = node.getChild(i)
+            if (c == null) continue
             collectEditables(c, out, depth + 1)
         }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
-        val pkg: String = event.packageName?.toString() ?: return
+        val pkg = event.packageName?.toString()
+        if (pkg == null) return
         if (pkg != Prefs.queuePkg(this)) return
 
         scheduleRecord()
