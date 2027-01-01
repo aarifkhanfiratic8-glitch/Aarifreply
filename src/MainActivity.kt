@@ -25,6 +25,7 @@ class MainActivity : Activity() {
     private val sp by lazy { getSharedPreferences(Prefs.FILE, MODE_PRIVATE) }
     private lateinit var tvStatus: TextView
     private lateinit var chipCount: TextView
+    private lateinit var etQueuePkg: EditText
     private val appsSet = mutableSetOf<String>()
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -313,6 +314,8 @@ class MainActivity : Activity() {
                     appsSet.remove(pkg)
                 } else {
                     appsSet.add(pkg)
+                    sp.edit().putString("queuePkg", pkg).apply()
+                    if (::etQueuePkg.isInitialized) etQueuePkg.setText(pkg)
                 }
                 sp.edit().putStringSet("apps", HashSet(appsSet)).apply()
                 icon.background = gradient(
@@ -404,7 +407,10 @@ class MainActivity : Activity() {
         val qCard = card()
         qCard.addView(tv("📋  QUEUE MODE", 15f, C_TEXT, true))
         qCard.addView(tv("list se sabko ek-ek karke reply", 11f, C_SUB))
-        val etQueuePkg = field("Queue package", sp.getString("queuePkg", "com.toki.android") ?: "com.toki.android")
+        etQueuePkg = field(
+            "Queue package (com.whatsapp / com.toki.android)",
+            (sp.getString("queuePkg", "") ?: "").ifBlank { appsSet.firstOrNull() ?: "com.whatsapp" }
+        )
         qCard.addView(etQueuePkg)
         val etQueueSec = field("Interval seconds", sp.getInt("queueSec", 12).toString())
         etQueueSec.inputType = InputType.TYPE_CLASS_NUMBER
@@ -412,7 +418,7 @@ class MainActivity : Activity() {
         val saveQ = btn("SAVE QUEUE SETTINGS", gradient(Color.parseColor("#334155"), Color.parseColor("#1E293B"), 14), C_TEXT)
         saveQ.setOnClickListener {
             sp.edit()
-                .putString("queuePkg", etQueuePkg.text.toString().trim().ifBlank { "com.toki.android" })
+                .putString("queuePkg", etQueuePkg.text.toString().trim().ifBlank { appsSet.firstOrNull() ?: "com.whatsapp" })
                 .putInt("queueSec", etQueueSec.text.toString().toIntOrNull() ?: 12)
                 .apply()
             Toast.makeText(this, "Queue settings saved", Toast.LENGTH_SHORT).show()
@@ -427,7 +433,7 @@ class MainActivity : Activity() {
         val bStart = btn("▶  START QUEUE", gradient(C_GREEN, C_GREEN2, 16), Color.WHITE)
         bStart.setOnClickListener {
             sp.edit()
-                .putString("queuePkg", etQueuePkg.text.toString().trim().ifBlank { "com.toki.android" })
+                .putString("queuePkg", etQueuePkg.text.toString().trim().ifBlank { appsSet.firstOrNull() ?: "com.whatsapp" })
                 .putInt("queueSec", etQueueSec.text.toString().toIntOrNull() ?: 12)
                 .apply()
             AutoAccessibilityService.instance?.startQueue()
@@ -476,10 +482,10 @@ class MainActivity : Activity() {
                 .setMessage(
                     "1. Notification Access ON + Accessibility ON\n" +
                     "2. API key + persona dalo, SAVE SETTINGS\n" +
-                    "3. Queue package = com.toki.android\n" +
+                    "3. Queue package = jis app par reply chahiye (com.whatsapp ya com.toki.android)\n" +
                     "4. Master switch ON\n" +
                     "5. Screen ON rakho (charge pe laga do)\n" +
-                    "6. START QUEUE dabao\n\n" +
+                    "6. START QUEUE dabao, phir usi app ki chat list kholo\n\n" +
                     "OFF mode mein khud chat karo — app seekhta jayega.\n" +
                     "Rokna ho toh STOP."
                 )
