@@ -42,7 +42,13 @@ object Prefs {
 
     fun apiKey(c: Context) = sp(c).getString("apiKey", "") ?: ""
 
-    fun queuePkg(c: Context) = sp(c).getString("queuePkg", "com.toki.android") ?: "com.toki.android"
+    fun queuePkg(c: Context): String {
+        val v = sp(c).getString("queuePkg", "") ?: ""
+        if (v.isNotBlank()) return v
+        val set = sp(c).getStringSet("apps", setOf("com.whatsapp")) ?: setOf("com.whatsapp")
+        if ("com.whatsapp" in set) return "com.whatsapp"
+        return set.firstOrNull() ?: "com.whatsapp"
+    }
 
     fun queueIntervalMs(c: Context): Long =
         (sp(c).getInt("queueSec", 12).coerceAtLeast(5)) * 1000L
